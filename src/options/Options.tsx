@@ -34,6 +34,7 @@ import {
 } from '../shared/defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../shared/pac';
 import { parseBulkProxies, parseCurlCommand } from '../shared/parsers';
+import { exportRulesToAutoProxy, parseBulkAutoSwitchRules } from '../shared/ruleListParser';
 import { sendRuntimeMessage } from '../shared/runtime';
 import { STORAGE_KEY } from '../shared/storage';
 import type {
@@ -86,6 +87,9 @@ export function Options(): React.ReactElement {
   const [ruleSubMinutes, setRuleSubMinutes] = useState(360);
   const [ruleSubToken, setRuleSubToken] = useState('');
   const [syncingRuleSubId, setSyncingRuleSubId] = useState<string | null>(null);
+  const [syncingAllRuleSubs, setSyncingAllRuleSubs] = useState(false);
+  const [bulkRulesInput, setBulkRulesInput] = useState('');
+  const [showBulkRulesImport, setShowBulkRulesImport] = useState(false);
 
   // PAC script form state
   const [editingPacId, setEditingPacId] = useState<string | null>(null);
@@ -1227,9 +1231,77 @@ export function Options(): React.ReactElement {
                   </select>
                 </div>
               </div>
-              <button className="btn btn-primary" onClick={() => void addRule()}>
-                <Plus size={14} /> Add Rule
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button className="btn btn-primary" onClick={() => void addRule()}>
+                  <Plus size={14} /> Add Rule
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => setShowBulkRulesImport((v) => !v)}
+                >
+                  <Upload size={14} /> {showBulkRulesImport ? 'Hide Bulk Import' : 'Import AutoProxy / Domain List'}
+                </button>
+                {state.autoSwitchRules.length > 0 && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      const text = exportRulesToAutoProxy(state.autoSwitchRules);
+                      const blob = new Blob([text], { type: 'text/plain' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'kiwi-proxy-rules.txt';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      notify('Exported AutoProxy rule list');
+                    }}
+                  >
+                    <Download size={14} /> Export AutoProxy (.txt)
+                  </button>
+                )}
+              </div>
+
+              {showBulkRulesImport && (
+                <div style={{ marginTop: 12 }}>
+                  <textarea
+                    className="textarea"
+                    rows={4}
+                    placeholder={'Paste AutoProxy / SwitchyOmega / domain list (one per line, e.g. ||example.com, @@||direct.example.com, *.internal.net)'}
+                    value={bulkRulesInput}
+                    onChange={(e) => setBulkRulesInput(e.target.value)}
+                  />
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      className="btn btn-primary"
+                      onClick={async () => {
+                        const imported = parseBulkAutoSwitchRules(bulkRulesInput, ruleTarget);
+                        if (imported.length === 0) {
+                          notify('No valid rules found to import');
+                          return;
+                        }
+                        const existingKeys = new Set(
+                          state.autoSwitchRules.map(
+                            (r) => `${r.matchType}:${r.pattern.toLowerCase()}:${r.targetId}`
+                          )
+                        );
+                        const unique = imported.filter(
+                          (r) => !existingKeys.has(`${r.matchType}:${r.pattern.toLowerCase()}:${r.targetId}`)
+                        );
+                        if (unique.length === 0) {
+                          notify('All parsed rules already exist');
+                          return;
+                        }
+                        await updateRules([...unique, ...state.autoSwitchRules]);
+                        setBulkRulesInput('');
+                        setShowBulkRulesImport(false);
+                        notify(`Imported ${unique.length} rules`);
+                      }}
+                    >
+                      <Plus size={14} /> Import Rules Using Selected Target
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="card">
@@ -1361,7 +1433,32 @@ export function Options(): React.ReactElement {
 
             {/* Rule Subscriptions (AutoProxy / GFWList / Domain Lists) */}
             <div className="card">
-              <div className="card-title">Rule List Subscriptions (AutoProxy / GFWList / Domain Lists)</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <div className="card-title" style={{ marginBottom: 0 }}>
+                  Rule List Subscriptions (AutoProxy / GFWList / Domain Lists)
+                </div>
+                {state.ruleSubscriptions.length > 0 && (
+                  <button
+                    className="btn btn-sm"
+                    disabled={syncingAllRuleSubs}
+                    onClick={async () => {
+                      setSyncingAllRuleSubs(true);
+                      const r = await sendRuntimeMessage({ type: 'SYNC_ALL_RULE_SUBSCRIPTIONS' });
+                      setSyncingAllRuleSubs(false);
+                      if (r.state) setState(r.state);
+                      const results = r.ruleSubscriptionResults ?? [];
+                      const okCount = results.filter((x) => x.ok).length;
+                      notify(
+                        results.length > 0
+                          ? `Synced ${okCount}/${results.length} rule lists`
+                          : 'No enabled rule lists to sync'
+                      );
+                    }}
+                  >
+                    <RefreshCw size={12} className={syncingAllRuleSubs ? 'spin' : ''} /> Sync All Lists
+                  </button>
+                )}
+              </div>
               <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
                 Subscribe to remote AutoProxy, SwitchyOmega, Base64 GFWList, or plain domain lists and route matching sites automatically.
               </p>
@@ -1375,6 +1472,24 @@ export function Options(): React.ReactElement {
                     className="btn btn-sm"
                     title={preset.description}
                     onClick={async () => {
+                      const existing = state.ruleSubscriptions.find(
+                        (s) => s.url.trim().toLowerCase() === preset.url.toLowerCase()
+                      );
+                      if (existing) {
+                        setSyncingRuleSubId(existing.id);
+                        const synced = await sendRuntimeMessage({
+                          type: 'SYNC_RULE_SUBSCRIPTION',
+                          id: existing.id,
+                        });
+                        setSyncingRuleSubId(null);
+                        if (synced.state) setState(synced.state);
+                        notify(
+                          synced.ok
+                            ? `Refreshed ${existing.name} (${synced.ruleSubscriptionResult?.ruleCount ?? 0} rules)`
+                            : synced.error || 'Sync failed'
+                        );
+                        return;
+                      }
                       const defaultTarget =
                         ruleSubTarget !== 'direct'
                           ? ruleSubTarget
@@ -1588,6 +1703,11 @@ export function Options(): React.ReactElement {
                             >
                               {sub.url}
                             </div>
+                            {sub.lastSyncedAt && (
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                Synced: {new Date(sub.lastSyncedAt).toLocaleString()}
+                              </div>
+                            )}
                             {sub.lastError && (
                               <div style={{ fontSize: 11, color: '#fca5a5' }}>{sub.lastError}</div>
                             )}
@@ -2064,8 +2184,9 @@ export function Options(): React.ReactElement {
                 <span>Enable periodic background auto-sync for proxy providers</span>
               </label>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12 }}>
-                Keyboard shortcut: press <code>Alt+Shift+P</code> to quickly toggle your last
-                active proxy on/off (customizable in <code>chrome://extensions/shortcuts</code>).
+                Keyboard shortcuts: <code>Alt+Shift+P</code> toggles proxy on/off,{' '}
+                <code>Alt+Shift+R</code> rotates to the next proxy (customizable in{' '}
+                <code>chrome://extensions/shortcuts</code>).
               </div>
             </div>
 

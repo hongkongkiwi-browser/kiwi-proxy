@@ -30,6 +30,7 @@ import type {
   AppState,
   IpCheckResult,
   ProxyControlStatus,
+  ProxyErrorInfo,
   ProxyProfile,
 } from '../shared/types';
 
@@ -38,6 +39,7 @@ type FilterTab = 'all' | 'favorites' | 'proxy-cheap' | 'manual' | 'pac';
 export function Popup(): React.ReactElement {
   const [state, setState] = useState<AppState | null>(null);
   const [search, setSearch] = useState('');
+  const [countryFilter, setCountryFilter] = useState('');
   const [tab, setTab] = useState<FilterTab>('all');
   const [syncing, setSyncing] = useState(false);
   const [checkingIp, setCheckingIp] = useState(false);
@@ -46,6 +48,7 @@ export function Popup(): React.ReactElement {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
   const [controlStatus, setControlStatus] = useState<ProxyControlStatus | null>(null);
+  const [proxyError, setProxyError] = useState<ProxyErrorInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -53,6 +56,7 @@ export function Popup(): React.ReactElement {
     void sendRuntimeMessage({ type: 'GET_STATE' }).then((r) => {
       if (r.state) setState(r.state);
       if (r.controlStatus) setControlStatus(r.controlStatus);
+      if (r.lastProxyError) setProxyError(r.lastProxyError);
     });
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const url = tabs[0]?.url ?? null;
@@ -122,6 +126,15 @@ export function Popup(): React.ReactElement {
     return state.proxies.find((p) => p.favorite) ?? state.proxies[0] ?? null;
   }, [state, activeProxy]);
 
+  const availableCountries = useMemo(() => {
+    if (!state) return [];
+    const set = new Set<string>();
+    for (const p of state.proxies) {
+      if (p.countryCode) set.add(p.countryCode.toUpperCase());
+    }
+    return Array.from(set).sort();
+  }, [state]);
+
   const filteredProxies = useMemo(() => {
     if (!state) return [];
     const q = search.trim().toLowerCase();
@@ -130,16 +143,19 @@ export function Popup(): React.ReactElement {
         if (tab === 'favorites' && !p.favorite) return false;
         if (tab === 'proxy-cheap' && p.source !== 'proxy-cheap') return false;
         if (tab === 'manual' && p.source === 'proxy-cheap') return false;
+        if (countryFilter && (p.countryCode ?? '').toUpperCase() !== countryFilter) return false;
         if (!q) return true;
         return (
           p.name.toLowerCase().includes(q) ||
           p.host.toLowerCase().includes(q) ||
+          p.protocol.toLowerCase().includes(q) ||
+          (p.proxyType ?? '').toLowerCase().includes(q) ||
           (p.countryCode ?? '').toLowerCase().includes(q) ||
           (p.note ?? '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
-  }, [state, search, tab]);
+  }, [state, search, tab, countryFilter]);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -294,7 +310,11 @@ export function Popup(): React.ReactElement {
     });
     if (r.state) {
       setState(r.state);
-      showNotice(`Rule added: ${currentHost} → ${quickRuleTargetProxy.name}`);
+      showNotice(
+        r.state.active.mode === 'auto-switch'
+          ? `Rule added: ${currentHost} → ${quickRuleTargetProxy.name}`
+          : `Rule added: ${currentHost} → ${quickRuleTargetProxy.name} (click Auto to activate)`
+      );
     }
   };
 
@@ -437,6 +457,35 @@ export function Popup(): React.ReactElement {
             Incognito access disabled — enable &ldquo;Allow in Incognito&rdquo; in chrome://extensions
           </div>
         )}
+
+        {proxyError && (
+          <div
+            className="status-sub"
+            style={{
+              marginTop: 6,
+              color: '#fca5a5',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+            }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }} title={proxyError.details || proxyError.error}>
+              Proxy error: {proxyError.error}
+              {proxyError.details ? ` (${proxyError.details})` : ''}
+            </span>
+            <button
+              className="btn btn-sm"
+              style={{ padding: '1px 5px', fontSize: 10 }}
+              onClick={async () => {
+                await sendRuntimeMessage({ type: 'CLEAR_PROXY_ERROR' });
+                setProxyError(null);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Proxy-Cheap Account Bar */}
@@ -514,11 +563,11 @@ export function Popup(): React.ReactElement {
         </div>
       )}
 
-      {/* Search + Auto-Switch shortcut */}
+      {/* Search + Country filter + Auto-Switch shortcut */}
       <div className="search-box">
         <input
           className="input"
-          placeholder="Search proxies (Enter to connect)…"
+          placeholder="Search name, host, protocol, country…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           onKeyDown={(e) => {
@@ -529,6 +578,22 @@ export function Popup(): React.ReactElement {
             }
           }}
         />
+        {availableCountries.length >= 2 && tab !== 'pac' && (
+          <select
+            className="select"
+            style={{ width: 'auto', padding: '4px 6px', fontSize: 11 }}
+            value={countryFilter}
+            onChange={(e) => setCountryFilter(e.target.value)}
+            title="Filter by country"
+          >
+            <option value="">All 🌐</option>
+            {availableCountries.map((cc) => (
+              <option key={cc} value={cc}>
+                {countryCodeToFlag(cc)} {cc}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className={`btn btn-sm ${state.active.mode === 'auto-switch' ? 'btn-primary' : ''}`}
           onClick={enableAutoSwitch}

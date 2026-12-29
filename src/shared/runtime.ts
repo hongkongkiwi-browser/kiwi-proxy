@@ -2,6 +2,7 @@ import type {
   AppState,
   IpCheckResult,
   ProxyControlStatus,
+  ProxyErrorInfo,
   RuleSubscriptionSyncResult,
   RuntimeMessage,
   SyncResult,
@@ -11,9 +12,11 @@ export interface RuntimeResponse {
   ok: boolean;
   state?: AppState;
   controlStatus?: ProxyControlStatus;
+  lastProxyError?: ProxyErrorInfo | null;
   result?: SyncResult;
   results?: SyncResult[];
   ruleSubscriptionResult?: RuleSubscriptionSyncResult;
+  ruleSubscriptionResults?: RuleSubscriptionSyncResult[];
   ipResult?: IpCheckResult;
   json?: string;
   importedCount?: number;

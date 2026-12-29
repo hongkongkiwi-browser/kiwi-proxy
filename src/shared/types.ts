@@ -166,6 +166,13 @@ export interface SyncResult {
   error?: string;
 }
 
+export interface ProxyErrorInfo {
+  error: string;
+  details?: string;
+  fatal: boolean;
+  timestamp: string;
+}
+
 export interface IpCheckResult {
   ok: boolean;
   ip?: string;
@@ -192,6 +199,8 @@ export type RuntimeMessage =
   | { type: 'SAVE_RULE_SUBSCRIPTION'; subscription: RuleSubscription }
   | { type: 'DELETE_RULE_SUBSCRIPTION'; id: string }
   | { type: 'SYNC_RULE_SUBSCRIPTION'; id: string }
+  | { type: 'SYNC_ALL_RULE_SUBSCRIPTIONS' }
+  | { type: 'CLEAR_PROXY_ERROR' }
   | { type: 'SAVE_SETTINGS'; settings: Partial<AppSettings> }
   | { type: 'ADD_BYPASS_HOST'; host: string }
   | { type: 'REMOVE_BYPASS_HOST'; host: string }

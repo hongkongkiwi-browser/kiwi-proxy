@@ -7,6 +7,7 @@ import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../sh
 import type {
   AppState,
   IpCheckResult,
+  ProxyErrorInfo,
   RuleSubscriptionSyncResult,
   RuntimeMessage,
   SyncResult,
@@ -22,6 +23,7 @@ const MENU_TOGGLE_PROXY = 'kiwi-toggle-proxy';
 let cachedState: AppState | null = null;
 let statePromise: Promise<AppState> | null = null;
 let stateQueue: Promise<unknown> = Promise.resolve();
+let lastProxyError: ProxyErrorInfo | null = null;
 
 function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = stateQueue.then(fn, fn);
@@ -51,6 +53,7 @@ async function commitState(next: AppState, reapplyProxy = false): Promise<AppSta
   cachedState = next;
   await saveState(next);
   if (reapplyProxy) {
+    lastProxyError = null;
     await applyProxyState(next);
   }
   return next;
@@ -211,26 +214,52 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
 // 1. Register onAuthRequired SYNCHRONOUSLY at top level (MV3 requirement + Incognito-safe)
 registerAuthListener(getState);
 
+// 1b. Monitor Chromium proxy / PAC errors so users get immediate diagnostics
+if (chrome.proxy?.onProxyError) {
+  chrome.proxy.onProxyError.addListener((details) => {
+    lastProxyError = {
+      error: details.error || 'Proxy error',
+      details: details.details || undefined,
+      fatal: Boolean(details.fatal),
+      timestamp: new Date().toISOString(),
+    };
+    console.warn('[KiwiProxy] Proxy error:', details);
+  });
+}
+
 // 2. Startup & Install hooks + SmartProxy-style Context Menus
 function setupContextMenus(): void {
   if (!chrome.contextMenus) return;
+  const ignoreLastError = () => {
+    void chrome.runtime.lastError;
+  };
   try {
     chrome.contextMenus.removeAll(() => {
-      chrome.contextMenus.create({
-        id: MENU_PROXY_DOMAIN,
-        title: 'KiwiProxy: Always proxy this domain (Auto-Switch)',
-        contexts: ['page', 'frame', 'link'],
-      });
-      chrome.contextMenus.create({
-        id: MENU_BYPASS_DOMAIN,
-        title: 'KiwiProxy: Bypass this domain (Direct)',
-        contexts: ['page', 'frame', 'link'],
-      });
-      chrome.contextMenus.create({
-        id: MENU_TOGGLE_PROXY,
-        title: 'KiwiProxy: Toggle Proxy On / Off',
-        contexts: ['page', 'action'],
-      });
+      void chrome.runtime.lastError;
+      chrome.contextMenus.create(
+        {
+          id: MENU_PROXY_DOMAIN,
+          title: 'KiwiProxy: Always proxy this domain (Auto-Switch)',
+          contexts: ['page', 'frame', 'link'],
+        },
+        ignoreLastError
+      );
+      chrome.contextMenus.create(
+        {
+          id: MENU_BYPASS_DOMAIN,
+          title: 'KiwiProxy: Bypass this domain (Direct)',
+          contexts: ['page', 'frame', 'link'],
+        },
+        ignoreLastError
+      );
+      chrome.contextMenus.create(
+        {
+          id: MENU_TOGGLE_PROXY,
+          title: 'KiwiProxy: Toggle Proxy On / Off',
+          contexts: ['page', 'action'],
+        },
+        ignoreLastError
+      );
     });
   } catch (err) {
     console.warn('[KiwiProxy] Context menu setup skipped:', err);
@@ -301,10 +330,15 @@ if (chrome.contextMenus?.onClicked) {
           proxyId: undefined,
           pacId: undefined,
         };
+        // Remove the domain from bypassList if present so the new proxy rule takes effect
+        const nextBypass = state.settings.bypassList.filter(
+          (h) => h.toLowerCase() !== host.toLowerCase()
+        );
         await commitState(
           {
             ...state,
             autoSwitchRules: nextRules,
+            settings: { ...state.settings, bypassList: nextBypass },
             active: nextActive,
             lastActive: nextActive,
           },
@@ -401,7 +435,7 @@ function toggleLastActiveState(state: AppState): AppState {
   return state;
 }
 
-// 4b. Keyboard shortcut (Alt+Shift+P) to toggle proxy on/off
+// 4b. Keyboard shortcuts (Alt+Shift+P toggle, Alt+Shift+R rotate)
 if (chrome.commands?.onCommand) {
   chrome.commands.onCommand.addListener((command) => {
     if (command === 'toggle-proxy') {
@@ -411,6 +445,23 @@ if (chrome.commands?.onCommand) {
         if (toggled !== state) {
           await commitState(toggled, true);
         }
+      });
+    } else if (command === 'rotate-proxy') {
+      void withStateLock(async () => {
+        const state = await getState();
+        if (state.proxies.length === 0) return;
+        const currentIdx =
+          state.active.mode === 'proxy' && state.active.proxyId
+            ? state.proxies.findIndex((p) => p.id === state.active.proxyId)
+            : -1;
+        const nextProxy = state.proxies[(currentIdx + 1) % state.proxies.length];
+        const nextActive = {
+          ...state.active,
+          mode: 'proxy' as const,
+          proxyId: nextProxy.id,
+          pacId: undefined,
+        };
+        await commitState({ ...state, active: nextActive, lastActive: nextActive }, true);
       });
     }
   });
@@ -422,7 +473,20 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
     try {
       if (msg.type === 'GET_STATE') {
         const [state, controlStatus] = await Promise.all([getState(), getProxyControlStatus()]);
-        sendResponse({ ok: true, state, controlStatus });
+        sendResponse({ ok: true, state, controlStatus, lastProxyError });
+        return;
+      }
+
+      if (msg.type === 'CLEAR_PROXY_ERROR') {
+        lastProxyError = null;
+        sendResponse({ ok: true, lastProxyError: null });
+        return;
+      }
+
+      if (msg.type === 'SYNC_ALL_RULE_SUBSCRIPTIONS') {
+        const ruleSubscriptionResults = await syncAllRuleSubscriptions(false);
+        const latest = await getState();
+        sendResponse({ ok: true, state: latest, ruleSubscriptionResults });
         return;
       }
 
@@ -623,9 +687,20 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'ADD_RULE': {
+            // If adding a domain rule targeting a proxy, remove any conflicting exact bypass entry
+            const shouldClearBypass =
+              msg.rule.matchType === 'domain' && msg.rule.targetId !== 'direct';
+            const cleanPat = msg.rule.pattern.trim().toLowerCase().replace(/^\*\./, '').replace(/^\./, '');
+            const nextBypass = shouldClearBypass
+              ? state.settings.bypassList.filter((h) => h.toLowerCase() !== cleanPat)
+              : state.settings.bypassList;
             const next = await commitState(
-              { ...state, autoSwitchRules: [msg.rule, ...state.autoSwitchRules] },
-              state.active.mode === 'auto-switch'
+              {
+                ...state,
+                autoSwitchRules: [msg.rule, ...state.autoSwitchRules],
+                settings: { ...state.settings, bypassList: nextBypass },
+              },
+              state.active.mode === 'auto-switch' || nextBypass.length !== state.settings.bypassList.length
             );
             sendResponse({ ok: true, state: next });
             return;

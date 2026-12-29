@@ -1,4 +1,5 @@
-import type { ParsedRuleList, RuleSubscriptionFormat } from './types';
+import { generateId } from './defaults';
+import type { AutoSwitchRule, ParsedRuleList, RuleSubscriptionFormat } from './types';
 
 /**
  * Decodes Base64 text safely if the input looks like a Base64-encoded
@@ -120,29 +121,37 @@ export function parseRuleList(
       continue;
     }
 
-    // Domain anchor: ||example.com or ||example.com/path
+    // Domain anchor: ||example.com, ||example.com^, or ||example.com/path
     if (line.startsWith('||')) {
       const rest = line.slice(2).replace(/^\.+/, '');
       if (!rest) continue;
-      if (!rest.includes('/') && !rest.includes('*') && !rest.includes('^')) {
-        const domain = rest.toLowerCase().replace(/\.+$/, '');
+      const strippedCaret = rest.replace(/\^$/, '');
+      if (!strippedCaret.includes('/') && !strippedCaret.includes('*') && !strippedCaret.includes('^')) {
+        const domain = strippedCaret.toLowerCase().replace(/\.+$/, '');
         if (isValidDomainLike(domain)) {
           if (isExclude) excDomains.add(domain);
           else incDomains.add(domain);
         }
       } else {
-        // Contains path or wildcard -> convert to URL wildcard
+        // Contains path or wildcard -> match both apex domain and subdomains
         const cleanRest = rest.replace(/\^/g, '*');
-        const pattern = `*://*.${cleanRest}${cleanRest.endsWith('*') ? '' : '*'}`;
-        if (isExclude) excWildcards.add(pattern);
-        else incWildcards.add(pattern);
+        const suffix = cleanRest.endsWith('*') ? '' : '*';
+        const apexPattern = `*://${cleanRest}${suffix}`;
+        const subPattern = `*://*.${cleanRest}${suffix}`;
+        if (isExclude) {
+          excWildcards.add(apexPattern);
+          excWildcards.add(subPattern);
+        } else {
+          incWildcards.add(apexPattern);
+          incWildcards.add(subPattern);
+        }
       }
       continue;
     }
 
     // URL start anchor: |https://example.com/foo or |http://...
     if (line.startsWith('|')) {
-      const rest = line.slice(1);
+      const rest = line.slice(1).replace(/\^/g, '*');
       if (!rest) continue;
       const pattern = rest.endsWith('*') ? rest : `${rest}*`;
       if (isExclude) excWildcards.add(pattern);
@@ -216,4 +225,69 @@ function isValidDomainLike(s: string): boolean {
   if (!s || s.length > 253 || s.includes(' ')) return false;
   // Allow hostnames with dots or localhost, plus IPv4
   return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(s);
+}
+
+/**
+ * Exports manual Auto-Switch rules into standard AutoProxy / SwitchyOmega text format.
+ */
+export function exportRulesToAutoProxy(rules: AutoSwitchRule[]): string {
+  const lines = [
+    '[AutoProxy 0.2.9]',
+    '! Exported by KiwiProxy',
+    `! Total rules: ${rules.length}`,
+  ];
+  for (const r of rules) {
+    if (!r.enabled) continue;
+    const prefix = r.targetId === 'direct' ? '@@' : '';
+    const pat = r.pattern.trim();
+    if (!pat) continue;
+    switch (r.matchType) {
+      case 'domain':
+        lines.push(`${prefix}||${pat.replace(/^\*\./, '').replace(/^\./, '')}`);
+        break;
+      case 'exact':
+        lines.push(`${prefix}|https://${pat}`);
+        lines.push(`${prefix}|http://${pat}`);
+        break;
+      case 'regex':
+        lines.push(`${prefix}/${pat}/`);
+        break;
+      case 'wildcard':
+      default:
+        lines.push(`${prefix}${pat}`);
+        break;
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Converts pasted AutoProxy / SwitchyOmega / domain list text into editable AutoSwitchRule entries.
+ */
+export function parseBulkAutoSwitchRules(
+  rawText: string,
+  targetId: string
+): AutoSwitchRule[] {
+  const parsed = parseRuleList(rawText, 'auto');
+  const out: AutoSwitchRule[] = [];
+
+  for (const d of parsed.excludeDomains) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'domain', pattern: d, targetId: 'direct' });
+  }
+  for (const w of parsed.excludeWildcards) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'wildcard', pattern: w, targetId: 'direct' });
+  }
+  for (const re of parsed.excludeRegexes) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'regex', pattern: re, targetId: 'direct' });
+  }
+  for (const d of parsed.includeDomains) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'domain', pattern: d, targetId });
+  }
+  for (const w of parsed.includeWildcards) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'wildcard', pattern: w, targetId });
+  }
+  for (const re of parsed.includeRegexes) {
+    out.push({ id: generateId('rule'), enabled: true, matchType: 'regex', pattern: re, targetId });
+  }
+  return out;
 }

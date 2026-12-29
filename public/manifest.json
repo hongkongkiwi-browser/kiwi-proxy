@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "KiwiProxy — Open Proxy Manager",
   "short_name": "KiwiProxy",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "minimum_chrome_version": "108",
   "description": "Open-source, Incognito-proof proxy manager with Proxy-Cheap auto-sync, custom & subscription proxies, Auto-Switch rules, PAC scripts, and WebRTC protection.",
   "incognito": "spanning",
@@ -46,6 +46,13 @@
         "mac": "Alt+Shift+P"
       },
       "description": "Toggle proxy connection on or off"
+    },
+    "rotate-proxy": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "Alt+Shift+R"
+      },
+      "description": "Switch to the next proxy in your list"
     }
   },
   "icons": {

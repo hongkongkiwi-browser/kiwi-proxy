@@ -6,7 +6,11 @@ import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
-import { parseRuleList } from '../ruleListParser';
+import {
+  exportRulesToAutoProxy,
+  parseBulkAutoSwitchRules,
+  parseRuleList,
+} from '../ruleListParser';
 import { buildBackupPayload, parseBackupJson } from '../storage';
 import type { ProxyProfile, RuleSubscription } from '../types';
 
@@ -873,5 +877,72 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
     expect(restored.ruleSubscriptions).toHaveLength(1);
     expect(restored.ruleSubscriptions[0].token).toBe('secret-token');
     expect(restored.ruleSubscriptions[0].parsed?.includeDomains).toEqual(['google.com']);
+  });
+
+  it('handles ||domain/path apex+subdomain matching, ||domain^ separator, precompiled PAC regexes, and AutoProxy import/export', () => {
+    const parsed = parseRuleList(
+      ['||example.com^', '||docs.site.io/private', '|https://api.test.dev^v2'].join('\n'),
+      'autoproxy'
+    );
+    expect(parsed.includeDomains).toContain('example.com');
+    expect(parsed.includeWildcards).toEqual(
+      expect.arrayContaining([
+        '*://docs.site.io/private*',
+        '*://*.docs.site.io/private*',
+        'https://api.test.dev*v2*',
+      ])
+    );
+
+    const proxy: ProxyProfile = {
+      id: 'p-1',
+      name: 'Node 1',
+      protocol: 'http',
+      host: '10.0.0.1',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const sub: RuleSubscription = {
+      id: 'rsub-path',
+      name: 'Path List',
+      url: 'https://example.com/list.txt',
+      format: 'autoproxy',
+      targetId: 'p-1',
+      enabled: true,
+      autoSyncMinutes: 360,
+      ruleCount: parsed.ruleCount + 1,
+      parsed: { ...parsed, includeRegexes: ['^https://re\\.example\\.org/'] },
+    };
+
+    // Both apex and subdomain should match ||docs.site.io/private
+    expect(
+      evaluateAutoSwitchUrl('https://docs.site.io/private/page', [], [proxy], [], 'direct', [sub])?.matchedBy
+    ).toBe('subscription');
+    expect(
+      evaluateAutoSwitchUrl('https://sub.docs.site.io/private/page', [], [proxy], [], 'direct', [sub])?.matchedBy
+    ).toBe('subscription');
+
+    // Compiled PAC should hoist precompiled regexes to top-level array
+    const pac = compileAutoSwitchPac([], [proxy], [], 'direct', [sub]);
+    expect(pac).toContain('var _subIncRe0 = [new RegExp(');
+    expect(pac).toContain('function _testAnyRe(arr, u)');
+
+    // Export & bulk re-import round-trip for manual Auto-Switch rules
+    const exported = exportRulesToAutoProxy([
+      { id: 'r1', enabled: true, matchType: 'domain', pattern: 'openai.com', targetId: 'p-1' },
+      { id: 'r2', enabled: true, matchType: 'domain', pattern: 'local.openai.com', targetId: 'direct' },
+      { id: 'r3', enabled: true, matchType: 'regex', pattern: '^https://secret\\.io/', targetId: 'p-1' },
+      { id: 'r4', enabled: false, matchType: 'domain', pattern: 'disabled.com', targetId: 'p-1' },
+    ]);
+    expect(exported).toContain('||openai.com');
+    expect(exported).toContain('@@||local.openai.com');
+    expect(exported).toContain('/^https://secret\\.io//');
+    expect(exported).not.toContain('disabled.com');
+
+    const reimported = parseBulkAutoSwitchRules(exported, 'p-1');
+    expect(reimported.some((r) => r.matchType === 'domain' && r.pattern === 'openai.com' && r.targetId === 'p-1')).toBe(true);
+    expect(reimported.some((r) => r.matchType === 'domain' && r.pattern === 'local.openai.com' && r.targetId === 'direct')).toBe(true);
+    expect(reimported.some((r) => r.matchType === 'regex' && r.targetId === 'p-1')).toBe(true);
   });
 });
