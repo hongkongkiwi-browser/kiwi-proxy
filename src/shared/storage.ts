@@ -30,6 +30,14 @@ export async function loadState(): Promise<AppState> {
       pacId: saved.active?.pacId,
       autoSwitchFallbackId: saved.active?.autoSwitchFallbackId ?? 'direct',
     },
+    lastActive: saved.lastActive
+      ? {
+          mode: saved.lastActive.mode,
+          proxyId: saved.lastActive.proxyId,
+          pacId: saved.lastActive.pacId,
+          autoSwitchFallbackId: saved.lastActive.autoSwitchFallbackId ?? 'direct',
+        }
+      : undefined,
     settings: {
       ...DEFAULT_SETTINGS,
       ...(saved.settings ?? {}),
@@ -57,6 +65,45 @@ export function buildBackupPayload(state: AppState): BackupPayload {
   };
 }
 
+function sanitizeImportedProxy(raw: unknown, now: string): ProxyProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const host = String(obj.host ?? '').trim();
+  const port = Number(obj.port);
+  if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const protoRaw = String(obj.protocol ?? 'http').toLowerCase();
+  const protocol =
+    protoRaw === 'https' || protoRaw === 'socks4' || protoRaw === 'socks5' || protoRaw === 'quic'
+      ? protoRaw
+      : 'http';
+  const sourceRaw = String(obj.source ?? 'manual');
+  const source =
+    sourceRaw === 'proxy-cheap' || sourceRaw === 'subscription' ? sourceRaw : 'manual';
+  return {
+    id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : generateId('proxy'),
+    name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : `${host}:${port}`,
+    protocol,
+    host,
+    port,
+    username: typeof obj.username === 'string' && obj.username ? obj.username : undefined,
+    password: typeof obj.password === 'string' ? obj.password : undefined,
+    countryCode:
+      typeof obj.countryCode === 'string' && obj.countryCode.trim()
+        ? obj.countryCode.trim().toUpperCase()
+        : undefined,
+    proxyType: typeof obj.proxyType === 'string' ? obj.proxyType : undefined,
+    color: typeof obj.color === 'string' ? obj.color : undefined,
+    note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
+    favorite: Boolean(obj.favorite),
+    source,
+    providerId: typeof obj.providerId === 'string' ? obj.providerId : undefined,
+    externalId: typeof obj.externalId === 'string' ? obj.externalId : undefined,
+    expiresAt: typeof obj.expiresAt === 'string' ? obj.expiresAt : undefined,
+    createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : now,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : now,
+  };
+}
+
 /**
  * Supports both native KiwiProxy backups and Proxy-Cheap JSON backups.
  */
@@ -66,8 +113,20 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
 
   if (parsed.format === 'kiwi-proxy-backup') {
     const payload = parsed as unknown as BackupPayload;
-    const importedManual = Array.isArray(payload.proxies) ? payload.proxies : [];
     const providerProxies = current.proxies.filter((p) => p.source !== 'manual');
+    const seenIds = new Set(providerProxies.map((p) => p.id));
+    const importedManual: ProxyProfile[] = [];
+    if (Array.isArray(payload.proxies)) {
+      for (const item of payload.proxies) {
+        const clean = sanitizeImportedProxy(item, now);
+        if (!clean || clean.source !== 'manual') continue;
+        if (seenIds.has(clean.id)) {
+          clean.id = generateId('proxy');
+        }
+        seenIds.add(clean.id);
+        importedManual.push(clean);
+      }
+    }
     const mergedProviders = Array.isArray(payload.providers) && payload.providers.length > 0
       ? payload.providers.map((p) => {
           const existing = current.providers.find((e) => e.id === p.id);
@@ -76,7 +135,16 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       : current.providers;
 
     const nextProxies = [...providerProxies, ...importedManual];
-    const nextPacScripts = Array.isArray(payload.pacScripts) ? payload.pacScripts : current.pacScripts;
+    const nextPacScripts = Array.isArray(payload.pacScripts)
+      ? payload.pacScripts.filter(
+          (p) => p && typeof p.id === 'string' && typeof p.name === 'string'
+        )
+      : current.pacScripts;
+    const nextRules = Array.isArray(payload.autoSwitchRules)
+      ? payload.autoSwitchRules.filter(
+          (r) => r && typeof r.id === 'string' && typeof r.pattern === 'string'
+        )
+      : current.autoSwitchRules;
     const proxyIds = new Set(nextProxies.map((p) => p.id));
     const pacIds = new Set(nextPacScripts.map((p) => p.id));
 
@@ -97,9 +165,18 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       nextActive.autoSwitchFallbackId = 'direct';
     }
 
+    const rawSettings = (payload.settings ?? {}) as Partial<AppState['settings']>;
     const nextSettings = {
+      ...DEFAULT_SETTINGS,
       ...current.settings,
-      ...(payload.settings ?? {}),
+      ...rawSettings,
+      proxyScope:
+        rawSettings.proxyScope === 'regular_only' || rawSettings.proxyScope === 'regular'
+          ? rawSettings.proxyScope
+          : current.settings.proxyScope,
+      bypassList: Array.isArray(rawSettings.bypassList)
+        ? rawSettings.bypassList.map((s) => String(s).trim()).filter(Boolean)
+        : current.settings.bypassList,
     };
     if (
       nextSettings.incognitoOverride &&
@@ -110,15 +187,25 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       nextSettings.incognitoOverride = 'inherit';
     }
 
+    let nextLastActive = current.lastActive;
+    if (
+      nextLastActive &&
+      ((nextLastActive.mode === 'proxy' &&
+        (!nextLastActive.proxyId || !proxyIds.has(nextLastActive.proxyId))) ||
+        (nextLastActive.mode === 'pac' &&
+          (!nextLastActive.pacId || !pacIds.has(nextLastActive.pacId))))
+    ) {
+      nextLastActive = undefined;
+    }
+
     return {
       ...current,
       proxies: nextProxies,
       pacScripts: nextPacScripts,
-      autoSwitchRules: Array.isArray(payload.autoSwitchRules)
-        ? payload.autoSwitchRules
-        : current.autoSwitchRules,
+      autoSwitchRules: nextRules,
       providers: mergedProviders,
       active: nextActive,
+      lastActive: nextLastActive,
       settings: nextSettings,
     };
   }

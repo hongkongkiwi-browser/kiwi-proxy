@@ -3,7 +3,7 @@ import { syncSingleProvider } from '../providers/index';
 import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../shared/storage';
 import type { AppState, IpCheckResult, RuntimeMessage, SyncResult } from '../shared/types';
 import { registerAuthListener } from './auth';
-import { applyProxyState } from './proxy';
+import { applyProxyState, getProxyControlStatus } from './proxy';
 
 const SYNC_ALARM_NAME = 'kiwi-proxy-auto-sync';
 
@@ -164,13 +164,68 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   }
 });
 
+function toggleLastActiveState(state: AppState): AppState {
+  if (state.active.mode !== 'direct') {
+    return {
+      ...state,
+      lastActive: state.active,
+      active: {
+        ...state.active,
+        mode: 'direct',
+        proxyId: undefined,
+        pacId: undefined,
+      },
+    };
+  }
+  // Reconnect to lastActive if still valid
+  const last = state.lastActive;
+  if (last && last.mode !== 'direct') {
+    if (last.mode === 'proxy' && last.proxyId && state.proxies.some((p) => p.id === last.proxyId)) {
+      return { ...state, active: last };
+    }
+    if (last.mode === 'pac' && last.pacId && state.pacScripts.some((p) => p.id === last.pacId)) {
+      return { ...state, active: last };
+    }
+    if (last.mode === 'auto-switch') {
+      return { ...state, active: last };
+    }
+  }
+  // Fallback: connect to first favorite proxy, or first available proxy
+  const fallbackProxy = state.proxies.find((p) => p.favorite) ?? state.proxies[0];
+  if (fallbackProxy) {
+    const nextActive = {
+      ...state.active,
+      mode: 'proxy' as const,
+      proxyId: fallbackProxy.id,
+      pacId: undefined,
+    };
+    return { ...state, active: nextActive, lastActive: nextActive };
+  }
+  return state;
+}
+
+// 4b. Keyboard shortcut (Alt+Shift+P) to toggle proxy on/off
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'toggle-proxy') {
+      void withStateLock(async () => {
+        const state = await getState();
+        const toggled = toggleLastActiveState(state);
+        if (toggled !== state) {
+          await commitState(toggled, true);
+        }
+      });
+    }
+  });
+}
+
 // 5. Message router for Popup & Options UI
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse) => {
   void (async () => {
     try {
       if (msg.type === 'GET_STATE') {
-        const state = await getState();
-        sendResponse({ ok: true, state });
+        const [state, controlStatus] = await Promise.all([getState(), getProxyControlStatus()]);
+        sendResponse({ ok: true, state, controlStatus });
         return;
       }
 
@@ -199,7 +254,20 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
 
         switch (msg.type) {
           case 'SET_ACTIVE': {
-            const next = await commitState({ ...state, active: msg.active }, true);
+            const lastActive =
+              msg.active.mode !== 'direct'
+                ? msg.active
+                : state.active.mode !== 'direct'
+                  ? state.active
+                  : state.lastActive;
+            const next = await commitState({ ...state, active: msg.active, lastActive }, true);
+            sendResponse({ ok: true, state: next });
+            return;
+          }
+
+          case 'TOGGLE_LAST_ACTIVE': {
+            const toggled = toggleLastActiveState(state);
+            const next = toggled !== state ? await commitState(toggled, true) : state;
             sendResponse({ ok: true, state: next });
             return;
           }
@@ -231,8 +299,12 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const settings = wasIncOverride
               ? { ...state.settings, incognitoOverride: 'inherit' }
               : state.settings;
+            const lastActive =
+              state.lastActive?.mode === 'proxy' && state.lastActive.proxyId === msg.id
+                ? undefined
+                : state.lastActive;
             const next = await commitState(
-              { ...state, proxies, active, settings },
+              { ...state, proxies, active, lastActive, settings },
               wasActive || wasIncOverride || state.active.mode === 'auto-switch'
             );
             sendResponse({ ok: true, state: next });
@@ -274,7 +346,11 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const active = wasActive
               ? { ...state.active, mode: 'direct' as const, pacId: undefined }
               : state.active;
-            const next = await commitState({ ...state, pacScripts, active }, wasActive);
+            const lastActive =
+              state.lastActive?.mode === 'pac' && state.lastActive.pacId === msg.id
+                ? undefined
+                : state.lastActive;
+            const next = await commitState({ ...state, pacScripts, active, lastActive }, wasActive);
             sendResponse({ ok: true, state: next });
             return;
           }
@@ -374,7 +450,16 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const settings = wasIncOverride
               ? { ...state.settings, incognitoOverride: 'inherit' }
               : state.settings;
-            const next = await commitState({ ...state, providers, proxies, active, settings }, true);
+            const lastActive =
+              state.lastActive?.mode === 'proxy' &&
+              state.lastActive.proxyId &&
+              removedIds.has(state.lastActive.proxyId)
+                ? undefined
+                : state.lastActive;
+            const next = await commitState(
+              { ...state, providers, proxies, active, lastActive, settings },
+              true
+            );
             await scheduleSyncAlarm(next);
             sendResponse({ ok: true, state: next });
             return;

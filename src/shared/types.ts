@@ -41,7 +41,7 @@ export interface AutoSwitchRule {
   enabled: boolean;
   pattern: string;
   matchType: RuleMatchType;
-  /** 'direct' | proxy profile id | pac script id (prefixed 'pac:') */
+  /** 'direct' | proxy profile id */
   targetId: string;
   note?: string;
 }
@@ -89,12 +89,20 @@ export interface AppSettings {
   showBadge: boolean;
 }
 
+export type ProxyControlStatus =
+  | 'controlled_by_this_extension'
+  | 'controllable_by_this_extension'
+  | 'controlled_by_other_extensions'
+  | 'not_controllable';
+
 export interface AppState {
   proxies: ProxyProfile[];
   pacScripts: PacScript[];
   autoSwitchRules: AutoSwitchRule[];
   providers: ProviderAccount[];
   active: ActiveConnection;
+  /** Last non-direct connection, used by quick reconnect & keyboard toggle */
+  lastActive?: ActiveConnection;
   settings: AppSettings;
 }
 
@@ -133,6 +141,7 @@ export interface IpCheckResult {
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
   | { type: 'SET_ACTIVE'; active: ActiveConnection }
+  | { type: 'TOGGLE_LAST_ACTIVE' }
   | { type: 'SAVE_PROXY'; proxy: ProxyProfile }
   | { type: 'DELETE_PROXY'; id: string }
   | { type: 'TOGGLE_FAVORITE'; id: string }

@@ -1,8 +1,9 @@
-import type { AppState, IpCheckResult, RuntimeMessage, SyncResult } from './types';
+import type { AppState, IpCheckResult, ProxyControlStatus, RuntimeMessage, SyncResult } from './types';
 
 export interface RuntimeResponse {
   ok: boolean;
   state?: AppState;
+  controlStatus?: ProxyControlStatus;
   result?: SyncResult;
   results?: SyncResult[];
   ipResult?: IpCheckResult;

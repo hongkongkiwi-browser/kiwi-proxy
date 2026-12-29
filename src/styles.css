@@ -210,6 +210,11 @@ button {
   color: #fcd34d;
 }
 
+.pill-red {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
 .quick-bar {
   display: flex;
   align-items: center;

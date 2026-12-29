@@ -1,5 +1,5 @@
 import { compileAutoSwitchPac } from '../shared/pac';
-import type { AppState, ProxyProfile } from '../shared/types';
+import type { AppState, ProxyControlStatus, ProxyProfile } from '../shared/types';
 
 function buildFixedServerConfig(
   proxy: ProxyProfile,
@@ -189,14 +189,44 @@ export async function applyProxyState(state: AppState): Promise<void> {
   const title =
     !primary.active && incognitoAllowed && overrideProxy
       ? `KiwiProxy — Direct (Incognito: ${overrideProxy.name})`
-      : primary.title;
+      : overrideProxy && incognitoAllowed
+        ? `${primary.title} (Incognito: ${overrideProxy.name})`
+        : primary.title;
+  const badgeText = primary.active
+    ? primary.badgeText
+    : incognitoAllowed && overrideProxy
+      ? 'INC'
+      : '';
+  const badgeColor = primary.active
+    ? primary.badgeColor
+    : incognitoAllowed && overrideProxy
+      ? overrideProxy.color || '#8b5cf6'
+      : primary.badgeColor;
 
   await applyWebRtcPolicy(hasActiveProxy && state.settings.webrtcProtection);
   await updateActionUi(
-    primary.active,
-    primary.badgeText,
-    primary.badgeColor,
+    hasActiveProxy,
+    badgeText,
+    badgeColor,
     title,
     state.settings.showBadge
   );
+}
+
+export async function getProxyControlStatus(): Promise<ProxyControlStatus> {
+  try {
+    const details = await chrome.proxy.settings.get({ incognito: false });
+    const level = details?.levelOfControl;
+    if (
+      level === 'controlled_by_this_extension' ||
+      level === 'controllable_by_this_extension' ||
+      level === 'controlled_by_other_extensions' ||
+      level === 'not_controllable'
+    ) {
+      return level;
+    }
+  } catch {
+    // ignore
+  }
+  return 'controllable_by_this_extension';
 }

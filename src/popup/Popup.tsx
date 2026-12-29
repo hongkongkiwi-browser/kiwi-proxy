@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Copy,
   ExternalLink,
   Globe,
+  Play,
+  Plus,
   Power,
   RefreshCw,
   Settings,
@@ -11,11 +15,21 @@ import {
   Star,
 } from 'lucide-react';
 import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
-import { countryCodeToFlag } from '../shared/defaults';
+import {
+  countryCodeToFlag,
+  formatExpiryBadge,
+  formatProxyUrl,
+  generateId,
+} from '../shared/defaults';
 import { extractHostname } from '../shared/parsers';
 import { sendRuntimeMessage } from '../shared/runtime';
 import { STORAGE_KEY } from '../shared/storage';
-import type { AppState, IpCheckResult, ProxyProfile } from '../shared/types';
+import type {
+  AppState,
+  IpCheckResult,
+  ProxyControlStatus,
+  ProxyProfile,
+} from '../shared/types';
 
 type FilterTab = 'all' | 'favorites' | 'proxy-cheap' | 'manual' | 'pac';
 
@@ -28,12 +42,14 @@ export function Popup(): React.ReactElement {
   const [ipInfo, setIpInfo] = useState<IpCheckResult | null>(null);
   const [currentHost, setCurrentHost] = useState<string | null>(null);
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
+  const [controlStatus, setControlStatus] = useState<ProxyControlStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     void sendRuntimeMessage({ type: 'GET_STATE' }).then((r) => {
       if (r.state) setState(r.state);
+      if (r.controlStatus) setControlStatus(r.controlStatus);
     });
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       setCurrentHost(extractHostname(tabs[0]?.url));
@@ -203,6 +219,52 @@ export function Popup(): React.ReactElement {
     }
   };
 
+  const quickReconnect = async () => {
+    const r = await sendRuntimeMessage({ type: 'TOGGLE_LAST_ACTIVE' });
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+    }
+  };
+
+  const addQuickRuleForHost = async () => {
+    if (!currentHost || !activeProxy) return;
+    const alreadyExists = state?.autoSwitchRules.some(
+      (rule) =>
+        rule.matchType === 'domain' &&
+        rule.pattern.toLowerCase() === currentHost.toLowerCase() &&
+        rule.targetId === activeProxy.id
+    );
+    if (alreadyExists) {
+      showNotice(`Rule already exists for ${currentHost}`);
+      return;
+    }
+    const r = await sendRuntimeMessage({
+      type: 'ADD_RULE',
+      rule: {
+        id: generateId('rule'),
+        enabled: true,
+        matchType: 'domain',
+        pattern: currentHost,
+        targetId: activeProxy.id,
+      },
+    });
+    if (r.state) {
+      setState(r.state);
+      showNotice(`Rule added: ${currentHost} → ${activeProxy.name}`);
+    }
+  };
+
+  const copyProxyUrl = async (e: React.MouseEvent, proxy: ProxyProfile) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(formatProxyUrl(proxy));
+      showNotice(`Copied ${proxy.name} URL`);
+    } catch {
+      showNotice('Clipboard copy failed');
+    }
+  };
+
   const openOptions = () => {
     chrome.runtime.openOptionsPage();
   };
@@ -273,10 +335,20 @@ export function Popup(): React.ReactElement {
               <Globe size={12} className={checkingIp ? 'spin' : ''} />
               IP
             </button>
-            {isConnected && (
-              <button className="btn btn-sm btn-danger" onClick={setDirect} title="Disconnect">
+            {isConnected ? (
+              <button className="btn btn-sm btn-danger" onClick={setDirect} title="Disconnect (Alt+Shift+P)">
                 <Power size={12} />
               </button>
+            ) : (
+              (state.lastActive || state.proxies.length > 0) && (
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={quickReconnect}
+                  title="Reconnect last proxy (Alt+Shift+P)"
+                >
+                  <Play size={11} />
+                </button>
+              )
             )}
           </div>
         </div>
@@ -286,6 +358,21 @@ export function Popup(): React.ReactElement {
             {ipInfo.ok
               ? `${countryCodeToFlag(ipInfo.countryCode)} ${ipInfo.ip}${ipInfo.country ? ` · ${ipInfo.country}` : ''}${ipInfo.latencyMs ? ` (${ipInfo.latencyMs}ms)` : ''}`
               : `IP check failed: ${ipInfo.error}`}
+          </div>
+        )}
+
+        {(controlStatus === 'controlled_by_other_extensions' ||
+          controlStatus === 'not_controllable') && (
+          <div
+            className="status-sub"
+            style={{ marginTop: 6, color: '#fca5a5', display: 'flex', alignItems: 'center', gap: 5 }}
+          >
+            <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+            <span>
+              {controlStatus === 'controlled_by_other_extensions'
+                ? 'Another extension controls proxy settings — disable conflicting proxy extensions.'
+                : 'Proxy settings are locked by browser policy.'}
+            </span>
           </div>
         )}
 
@@ -321,15 +408,26 @@ export function Popup(): React.ReactElement {
         </div>
       )}
 
-      {/* Current Tab Quick Bypass */}
+      {/* Current Tab Quick Bypass & Rule */}
       {currentHost && (
         <div className="quick-bar">
           <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             Site: <strong style={{ color: 'var(--text)' }}>{currentHost}</strong>
           </span>
-          <button className="btn btn-sm" onClick={toggleBypassCurrentHost}>
-            {isHostBypassed ? 'Un-bypass' : 'Bypass site'}
-          </button>
+          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+            {activeProxy && (
+              <button
+                className="btn btn-sm"
+                onClick={addQuickRuleForHost}
+                title={`Add Auto-Switch rule: ${currentHost} → ${activeProxy.name}`}
+              >
+                <Plus size={11} /> Rule
+              </button>
+            )}
+            <button className="btn btn-sm" onClick={toggleBypassCurrentHost}>
+              {isHostBypassed ? 'Un-bypass' : 'Bypass'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -410,6 +508,7 @@ export function Popup(): React.ReactElement {
         ) : (
           filteredProxies.map((p) => {
             const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
+            const expiry = formatExpiryBadge(p.expiresAt);
             return (
               <div
                 key={p.id}
@@ -420,6 +519,14 @@ export function Popup(): React.ReactElement {
                   <div className="proxy-name">
                     <span>{countryCodeToFlag(p.countryCode)}</span>
                     <span>{p.name}</span>
+                    {expiry && expiry.severity !== 'ok' && (
+                      <span
+                        className={`pill ${expiry.severity === 'expired' ? 'pill-red' : 'pill-amber'}`}
+                        style={{ marginLeft: 4 }}
+                      >
+                        {expiry.label}
+                      </span>
+                    )}
                   </div>
                   <div className="proxy-meta">
                     {p.protocol.toUpperCase()} · {p.host}:{p.port}
@@ -427,17 +534,26 @@ export function Popup(): React.ReactElement {
                     {p.proxyType ? ` · ${p.proxyType}` : ''}
                   </div>
                 </div>
-                <button
-                  className="btn-ghost"
-                  onClick={(e) => void toggleFavorite(e, p.id)}
-                  title="Toggle favorite"
-                >
-                  <Star
-                    size={14}
-                    fill={p.favorite ? '#f59e0b' : 'none'}
-                    color={p.favorite ? '#f59e0b' : '#64748b'}
-                  />
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    className="btn-ghost"
+                    onClick={(e) => void copyProxyUrl(e, p)}
+                    title="Copy proxy URL"
+                  >
+                    <Copy size={13} color="#64748b" />
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    onClick={(e) => void toggleFavorite(e, p.id)}
+                    title="Toggle favorite"
+                  >
+                    <Star
+                      size={14}
+                      fill={p.favorite ? '#f59e0b' : 'none'}
+                      color={p.favorite ? '#f59e0b' : '#64748b'}
+                    />
+                  </button>
+                </div>
               </div>
             );
           })

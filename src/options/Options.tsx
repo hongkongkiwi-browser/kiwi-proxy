@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Cloud,
+  Copy,
   Download,
   ExternalLink,
   FileCode2,
@@ -20,10 +22,12 @@ import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
 import {
   countryCodeToFlag,
   DEFAULT_BYPASS_LIST,
+  formatExpiryBadge,
+  formatProxyUrl,
   generateId,
   PROFILE_COLORS,
 } from '../shared/defaults';
-import { compileAutoSwitchPac } from '../shared/pac';
+import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../shared/pac';
 import { parseBulkProxies, parseCurlCommand } from '../shared/parsers';
 import { sendRuntimeMessage } from '../shared/runtime';
 import { STORAGE_KEY } from '../shared/storage';
@@ -32,6 +36,7 @@ import type {
   AutoSwitchRule,
   PacScript,
   ProviderAccount,
+  ProxyControlStatus,
   ProxyProfile,
   ProxyProtocol,
   RuleMatchType,
@@ -62,6 +67,7 @@ export function Options(): React.ReactElement {
   const [rulePattern, setRulePattern] = useState('');
   const [ruleType, setRuleType] = useState<RuleMatchType>('domain');
   const [ruleTarget, setRuleTarget] = useState('direct');
+  const [ruleTestUrl, setRuleTestUrl] = useState('');
   const [showPacPreview, setShowPacPreview] = useState(false);
 
   // PAC script form state
@@ -76,6 +82,7 @@ export function Options(): React.ReactElement {
   // Bypass textarea state
   const [bypassText, setBypassText] = useState('');
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
+  const [controlStatus, setControlStatus] = useState<ProxyControlStatus | null>(null);
   const [providerDrafts, setProviderDrafts] = useState<
     Record<string, { autoSyncMinutes: string; token: string }>
   >({});
@@ -92,6 +99,7 @@ export function Options(): React.ReactElement {
         setState(r.state);
         setBypassText(r.state.settings.bypassList.join('\n'));
       }
+      if (r.controlStatus) setControlStatus(r.controlStatus);
     });
     if (chrome.extension?.isAllowedIncognitoAccess) {
       chrome.extension.isAllowedIncognitoAccess((allowed) => {
@@ -114,6 +122,51 @@ export function Options(): React.ReactElement {
       if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  const ruleTestResult = useMemo(() => {
+    if (!state || !ruleTestUrl.trim()) return null;
+    return evaluateAutoSwitchUrl(
+      ruleTestUrl,
+      state.autoSwitchRules,
+      state.proxies,
+      state.settings.bypassList,
+      state.active.autoSwitchFallbackId || 'direct'
+    );
+  }, [state, ruleTestUrl]);
+
+  const copyProxyUrl = async (proxy: ProxyProfile) => {
+    try {
+      await navigator.clipboard.writeText(formatProxyUrl(proxy));
+      notify(`Copied ${proxy.name} URL`);
+    } catch {
+      notify('Clipboard copy failed');
+    }
+  };
+
+  const copyFilteredProxies = async () => {
+    if (filteredProxies.length === 0) {
+      notify('No proxies to copy');
+      return;
+    }
+    try {
+      const text = filteredProxies.map((p) => formatProxyUrl(p)).join('\n');
+      await navigator.clipboard.writeText(text);
+      notify(`Copied ${filteredProxies.length} proxy URL(s) to clipboard`);
+    } catch {
+      notify('Clipboard copy failed');
+    }
+  };
+
+  const duplicateProxy = (proxy: ProxyProfile) => {
+    setEditingProxy({
+      ...proxy,
+      id: undefined,
+      externalId: undefined,
+      providerId: undefined,
+      source: 'manual',
+      name: `${proxy.name} (Copy)`,
+    });
+  };
 
   const filteredProxies = useMemo(() => {
     if (!state) return [];
@@ -619,6 +672,15 @@ export function Options(): React.ReactElement {
                   value={proxySearch}
                   onChange={(e) => setProxySearch(e.target.value)}
                 />
+                {filteredProxies.length > 0 && (
+                  <button
+                    className="btn"
+                    onClick={() => void copyFilteredProxies()}
+                    title="Copy all filtered proxies as protocol://user:pass@host:port lines"
+                  >
+                    <Copy size={13} /> Copy List ({filteredProxies.length})
+                  </button>
+                )}
               </div>
 
               {filteredProxies.length === 0 ? (
@@ -640,12 +702,27 @@ export function Options(): React.ReactElement {
                   <tbody>
                     {filteredProxies.map((p) => {
                       const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
+                      const expiry = formatExpiryBadge(p.expiresAt);
                       return (
                         <tr key={p.id}>
                           <td>
                             <strong>
                               {countryCodeToFlag(p.countryCode)} {p.name}
                             </strong>
+                            {expiry && (
+                              <span
+                                className={`pill ${
+                                  expiry.severity === 'expired'
+                                    ? 'pill-red'
+                                    : expiry.severity === 'soon'
+                                      ? 'pill-amber'
+                                      : 'pill-green'
+                                }`}
+                                style={{ marginLeft: 6 }}
+                              >
+                                {expiry.label}
+                              </span>
+                            )}
                           </td>
                           <td>
                             <code>
@@ -670,9 +747,23 @@ export function Options(): React.ReactElement {
                               </button>
                               <button
                                 className="btn btn-sm"
+                                title="Copy proxy URL"
+                                onClick={() => void copyProxyUrl(p)}
+                              >
+                                <Copy size={12} />
+                              </button>
+                              <button
+                                className="btn btn-sm"
                                 onClick={() => setEditingProxy(p)}
                               >
                                 Edit
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                title="Duplicate as custom proxy"
+                                onClick={() => duplicateProxy(p)}
+                              >
+                                Clone
                               </button>
                               <button
                                 className="btn btn-sm btn-danger"
@@ -1104,6 +1195,45 @@ export function Options(): React.ReactElement {
               )}
             </div>
 
+            <div className="card">
+              <div className="card-title">Test URL Against Rules</div>
+              <div className="field" style={{ marginBottom: 8 }}>
+                <input
+                  className="input"
+                  placeholder="Enter a URL or hostname, e.g. https://api.example.com/v1 or 192.168.1.5"
+                  value={ruleTestUrl}
+                  onChange={(e) => setRuleTestUrl(e.target.value)}
+                />
+              </div>
+              {ruleTestUrl.trim() && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {!ruleTestResult ? (
+                    <span style={{ color: '#fca5a5' }}>Invalid URL or hostname</span>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <span
+                        className={`pill ${
+                          ruleTestResult.pacDirective === 'DIRECT' ? 'pill-blue' : 'pill-green'
+                        }`}
+                      >
+                        {ruleTestResult.targetLabel}
+                      </span>
+                      <code>{ruleTestResult.pacDirective}</code>
+                      <span>
+                        {ruleTestResult.matchedBy === 'rule' && ruleTestResult.rule
+                          ? `Matched ${ruleTestResult.rule.matchType} rule: ${ruleTestResult.rule.pattern}`
+                          : ruleTestResult.matchedBy === 'bypass'
+                            ? `Matched bypass entry: ${ruleTestResult.bypassEntry}`
+                            : ruleTestResult.matchedBy === 'plain-host'
+                              ? 'Matched local plain hostname'
+                              : 'No rule matched — using default fallback'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {showPacPreview && (
               <div className="card">
                 <div className="card-title">Compiled Auto-Switch PAC Script</div>
@@ -1358,6 +1488,27 @@ export function Options(): React.ReactElement {
                 </div>
               </div>
 
+              {(controlStatus === 'controlled_by_other_extensions' ||
+                controlStatus === 'not_controllable') && (
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: '#fca5a5',
+                    marginBottom: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                  <span>
+                    {controlStatus === 'controlled_by_other_extensions'
+                      ? 'Another browser extension currently controls proxy settings. Disable conflicting proxy extensions in chrome://extensions.'
+                      : 'Proxy settings are locked by browser enterprise policy and cannot be modified.'}
+                  </span>
+                </div>
+              )}
+
               {incognitoAllowed === false && (
                 <div style={{ fontSize: 12, color: '#fbbf24', marginBottom: 8 }}>
                   Incognito access is currently disabled in Chrome. Enable &ldquo;Allow in
@@ -1420,6 +1571,10 @@ export function Options(): React.ReactElement {
                 />
                 <span>Enable periodic background auto-sync for proxy providers</span>
               </label>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12 }}>
+                Keyboard shortcut: press <code>Alt+Shift+P</code> to quickly toggle your last
+                active proxy on/off (customizable in <code>chrome://extensions/shortcuts</code>).
+              </div>
             </div>
 
             <div className="card">

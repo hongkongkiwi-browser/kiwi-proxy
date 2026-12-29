@@ -54,15 +54,14 @@ export function resolveAuthChallenge(
     (p) =>
       normalizeHost(p.host) === targetHost &&
       Number(p.port) === targetPort &&
-      Boolean(p.username) &&
-      typeof p.password === 'string'
+      Boolean(p.username)
   );
 
   const match =
     (activeProxyId ? candidates.find((p) => p.id === activeProxyId) : undefined) ??
     candidates[0];
 
-  if (!match || !match.username || typeof match.password !== 'string') {
+  if (!match || !match.username) {
     // Do NOT hang: return empty object so browser can prompt or handle cleanly
     return {};
   }
@@ -71,7 +70,7 @@ export function resolveAuthChallenge(
   return {
     authCredentials: {
       username: match.username,
-      password: match.password,
+      password: match.password ?? '',
     },
   };
 }

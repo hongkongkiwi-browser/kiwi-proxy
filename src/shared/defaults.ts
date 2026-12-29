@@ -77,3 +77,52 @@ export function generateId(prefix = 'id'): string {
   }
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+export interface ExpiryBadge {
+  label: string;
+  severity: 'expired' | 'soon' | 'ok';
+}
+
+export function formatExpiryBadge(
+  expiresAt?: string,
+  nowMs: number = Date.now()
+): ExpiryBadge | null {
+  if (!expiresAt) return null;
+  const ts = Date.parse(expiresAt);
+  if (!Number.isFinite(ts)) return null;
+  const diffMs = ts - nowMs;
+  if (diffMs <= 0) {
+    return { label: 'Expired', severity: 'expired' };
+  }
+  const days = Math.ceil(diffMs / 86_400_000);
+  if (days <= 7) {
+    return { label: `Exp ${days}d`, severity: 'soon' };
+  }
+  return { label: `Exp ${days}d`, severity: 'ok' };
+}
+
+export function formatProxyUrl(proxy: {
+  protocol: string;
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}): string {
+  const host = proxy.host.includes(':') && !proxy.host.startsWith('[')
+    ? `[${proxy.host}]`
+    : proxy.host;
+  const auth = proxy.username
+    ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password ?? '')}@`
+    : '';
+  return `${proxy.protocol}://${auth}${host}:${proxy.port}`;
+}
+
+export function formatProxyCurl(proxy: {
+  protocol: string;
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}): string {
+  return `curl -x ${JSON.stringify(formatProxyUrl(proxy))} https://api.ipify.org`;
+}

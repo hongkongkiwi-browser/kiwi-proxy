@@ -149,3 +149,170 @@ export function compileAutoSwitchPac(
   lines.push('}');
   return lines.join('\n');
 }
+
+export interface RuleEvalResult {
+  matchedBy: 'plain-host' | 'bypass' | 'rule' | 'fallback';
+  bypassEntry?: string;
+  rule?: AutoSwitchRule;
+  targetId: string;
+  targetLabel: string;
+  pacDirective: string;
+}
+
+function wildcardToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`, 'i');
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    num = (num << 8) | n;
+  }
+  return num >>> 0;
+}
+
+function matchesBypassEntry(host: string, entry: string): boolean {
+  const lower = entry.trim().toLowerCase();
+  if (!lower) return false;
+  const bareHost = host.replace(/^\[|\]$/g, '').toLowerCase();
+
+  if (lower.includes(':')) {
+    const bare = lower.replace(/^\[|\]$/g, '');
+    if (bare === '::1') return bareHost === '::1';
+    if (bare === 'fe80::/10') return bareHost.startsWith('fe80:');
+    if (bare === 'fc00::/7') return /^f[cd][0-9a-f]{2}:/.test(bareHost);
+    if (bare.includes('/') || bare.endsWith('::')) {
+      const prefix = bare.split('/')[0].replace(/::$/, ':');
+      return prefix ? bareHost.startsWith(prefix) : false;
+    }
+    return bareHost === bare;
+  }
+
+  const cidrMatch = lower.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
+  if (cidrMatch) {
+    const maskBits = Number(cidrMatch[2]);
+    if (maskBits < 0 || maskBits > 32) return false;
+    const hostInt = ipv4ToInt(bareHost);
+    const netInt = ipv4ToInt(cidrMatch[1]);
+    if (hostInt === null || netInt === null) return false;
+    const mask = maskBits === 0 ? 0 : (~0 << (32 - maskBits)) >>> 0;
+    return (hostInt & mask) === (netInt & mask);
+  }
+
+  if (lower.includes('*')) {
+    return wildcardToRegExp(lower).test(bareHost);
+  }
+  return bareHost === lower || bareHost.endsWith(`.${lower}`);
+}
+
+function matchesRule(url: string, host: string, rule: AutoSwitchRule): boolean {
+  const pattern = rule.pattern.trim();
+  if (!pattern) return false;
+  const bareHost = host.replace(/^\[|\]$/g, '').toLowerCase();
+  switch (rule.matchType) {
+    case 'exact':
+      return bareHost === pattern.toLowerCase();
+    case 'domain': {
+      const clean = pattern.toLowerCase().replace(/^\*\./, '').replace(/^\./, '');
+      return bareHost === clean || bareHost.endsWith(`.${clean}`);
+    }
+    case 'wildcard': {
+      const isUrlPattern = pattern.includes('://') || pattern.includes('/');
+      const target = isUrlPattern ? url : bareHost;
+      return wildcardToRegExp(pattern).test(target);
+    }
+    case 'regex':
+      try {
+        return new RegExp(pattern, 'i').test(url);
+      } catch {
+        return false;
+      }
+    default:
+      return false;
+  }
+}
+
+/**
+ * Pure TypeScript evaluator mirroring compileAutoSwitchPac so the Options UI
+ * can test any URL against the current rules without eval/CSP issues.
+ */
+export function evaluateAutoSwitchUrl(
+  rawInput: string,
+  rules: AutoSwitchRule[],
+  proxies: ProxyProfile[],
+  bypassList: string[],
+  fallbackId: string = 'direct'
+): RuleEvalResult | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  let url = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url)) {
+    url = `https://${url}`;
+  }
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!host) return null;
+
+  const proxyMap = new Map(proxies.map((p) => [p.id, p]));
+  const describeTarget = (targetId: string) => {
+    if (targetId === 'direct') {
+      return { targetId: 'direct', targetLabel: 'DIRECT', pacDirective: 'DIRECT' };
+    }
+    const proxy = proxyMap.get(targetId);
+    if (!proxy) {
+      return { targetId, targetLabel: 'DIRECT (Missing proxy)', pacDirective: 'DIRECT' };
+    }
+    return {
+      targetId: proxy.id,
+      targetLabel: `${proxy.name} (${proxy.host}:${proxy.port})`,
+      pacDirective: proxyToPacString(proxy),
+    };
+  };
+
+  if (!host.includes('.') && !host.includes(':')) {
+    return {
+      matchedBy: 'plain-host',
+      targetId: 'direct',
+      targetLabel: 'DIRECT (Local plain hostname)',
+      pacDirective: 'DIRECT',
+    };
+  }
+
+  for (const entry of bypassList) {
+    if (matchesBypassEntry(host, entry)) {
+      return {
+        matchedBy: 'bypass',
+        bypassEntry: entry,
+        targetId: 'direct',
+        targetLabel: 'DIRECT (Bypass list)',
+        pacDirective: 'DIRECT',
+      };
+    }
+  }
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (matchesRule(url, host, rule)) {
+      return {
+        matchedBy: 'rule',
+        rule,
+        ...describeTarget(rule.targetId),
+      };
+    }
+  }
+
+  return {
+    matchedBy: 'fallback',
+    ...describeTarget(fallbackId),
+  };
+}

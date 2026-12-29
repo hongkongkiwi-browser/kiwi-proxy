@@ -3,8 +3,8 @@ import { resolveAuthChallenge } from '../../background/auth';
 import { applyProxyState } from '../../background/proxy';
 import { mergeProviderProxies } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
-import { DEFAULT_STATE } from '../defaults';
-import { compileAutoSwitchPac } from '../pac';
+import { DEFAULT_STATE, formatExpiryBadge, formatProxyUrl } from '../defaults';
+import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
 import { buildBackupPayload, parseBackupJson } from '../storage';
 import type { ProxyProfile } from '../types';
@@ -356,6 +356,8 @@ describe('applyProxyState scope & WebRTC transitions', () => {
 
     expect(ops).toEqual(['clear:regular', 'clear:regular_only', 'set:incognito_persistent']);
     expect(webrtcCalls).toEqual([{ value: 'disable_non_proxied_udp' }]);
+    const chromeMock = (globalThis as unknown as { chrome: { action: { setBadgeText: ReturnType<typeof vi.fn> } } }).chrome;
+    expect(chromeMock.action.setBadgeText).toHaveBeenCalledWith({ text: 'INC' });
 
     ops.length = 0;
     await applyProxyState({
@@ -369,5 +371,112 @@ describe('applyProxyState scope & WebRTC transitions', () => {
       },
     });
     expect(ops).toEqual(['set:regular_only', 'clear:regular', 'clear:incognito_persistent']);
+  });
+});
+
+describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting', () => {
+  it('allows username-only (empty password) proxy credentials in resolveAuthChallenge', () => {
+    const tokenProxy: ProxyProfile = {
+      id: 'tok',
+      name: 'Token Proxy',
+      protocol: 'http',
+      host: '10.1.2.3',
+      port: 8080,
+      username: 'api-token-only',
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const pending = new Map<string, number>();
+    const res = resolveAuthChallenge(
+      { requestId: 'req-tok', isProxy: true, challenger: { host: '10.1.2.3', port: 8080 } },
+      [tokenProxy],
+      'tok',
+      pending
+    );
+    expect(res).toEqual({ authCredentials: { username: 'api-token-only', password: '' } });
+  });
+
+  it('sanitizes malformed entries in parseBackupJson and preserves valid ones', () => {
+    const badBackup = JSON.stringify({
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      proxies: [
+        { id: 'ok-1', name: 'Valid', protocol: 'https', host: '1.2.3.4', port: 443, source: 'manual' },
+        { id: 'bad-port', name: 'BadPort', protocol: 'http', host: '1.2.3.4', port: 99999, source: 'manual' },
+        { id: 'bad-host', name: 'NoHost', protocol: 'http', host: '', port: 8080, source: 'manual' },
+        { id: 'ok-1', name: 'DupID', protocol: 'http', host: '5.6.7.8', port: 8080, source: 'manual' },
+      ],
+      settings: {
+        proxyScope: 'invalid_scope',
+        bypassList: ['localhost', '', '  example.local  '],
+      },
+    });
+    const parsed = parseBackupJson(badBackup, DEFAULT_STATE);
+    expect(parsed.proxies.length).toBe(2);
+    expect(parsed.proxies[0].id).toBe('ok-1');
+    expect(parsed.proxies[1].id).not.toBe('ok-1');
+    expect(parsed.settings.proxyScope).toBe('regular');
+    expect(parsed.settings.bypassList).toEqual(['localhost', 'example.local']);
+  });
+
+  it('evaluates Auto-Switch URLs across bypasses, rules, and fallback', () => {
+    const proxy: ProxyProfile = {
+      id: 'p-us',
+      name: 'US Exit',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const rules = [
+      { id: 'r1', enabled: false, matchType: 'domain' as const, pattern: 'disabled.com', targetId: 'p-us' },
+      { id: 'r2', enabled: true, matchType: 'domain' as const, pattern: 'example.com', targetId: 'p-us' },
+      { id: 'r3', enabled: true, matchType: 'regex' as const, pattern: '/secret/', targetId: 'p-us' },
+    ];
+    const bypass = ['localhost', '192.168.0.0/16', '*.corp.local'];
+
+    expect(evaluateAutoSwitchUrl('http://intranet/page', rules, [proxy], bypass, 'direct')?.matchedBy).toBe('plain-host');
+    expect(evaluateAutoSwitchUrl('http://192.168.1.42:3000', rules, [proxy], bypass, 'direct')?.matchedBy).toBe('bypass');
+    expect(evaluateAutoSwitchUrl('https://app.corp.local', rules, [proxy], bypass, 'direct')?.matchedBy).toBe('bypass');
+
+    const rDomain = evaluateAutoSwitchUrl('https://api.example.com/v1', rules, [proxy], bypass, 'direct');
+    expect(rDomain?.matchedBy).toBe('rule');
+    expect(rDomain?.pacDirective).toBe('PROXY 1.2.3.4:8080');
+
+    const rRegex = evaluateAutoSwitchUrl('https://other.org/secret/data', rules, [proxy], bypass, 'direct');
+    expect(rRegex?.matchedBy).toBe('rule');
+    expect(rRegex?.rule?.id).toBe('r3');
+
+    const rFallback = evaluateAutoSwitchUrl('https://disabled.com/', rules, [proxy], bypass, 'direct');
+    expect(rFallback?.matchedBy).toBe('fallback');
+    expect(rFallback?.pacDirective).toBe('DIRECT');
+  });
+
+  it('formats expiry badges and proxy URLs cleanly', () => {
+    const now = Date.parse('2026-06-01T00:00:00Z');
+    expect(formatExpiryBadge('2026-05-30T00:00:00Z', now)).toEqual({ label: 'Expired', severity: 'expired' });
+    expect(formatExpiryBadge('2026-06-04T00:00:00Z', now)).toEqual({ label: 'Exp 3d', severity: 'soon' });
+    expect(formatExpiryBadge('2026-07-01T00:00:00Z', now)).toEqual({ label: 'Exp 30d', severity: 'ok' });
+    expect(formatExpiryBadge(undefined, now)).toBeNull();
+
+    expect(
+      formatProxyUrl({
+        protocol: 'http',
+        host: '1.2.3.4',
+        port: 8080,
+        username: 'u@1',
+        password: 'p:w',
+      })
+    ).toBe('http://u%401:p%3Aw@1.2.3.4:8080');
+    expect(
+      formatProxyUrl({
+        protocol: 'socks5',
+        host: '2001:db8::1',
+        port: 1080,
+      })
+    ).toBe('socks5://[2001:db8::1]:1080');
   });
 });
