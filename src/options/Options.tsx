@@ -1,0 +1,1219 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Cloud,
+  Download,
+  ExternalLink,
+  FileCode2,
+  ListFilter,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings,
+  Shield,
+  Sliders,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import {
+  countryCodeToFlag,
+  DEFAULT_BYPASS_LIST,
+  generateId,
+  PROFILE_COLORS,
+} from '../shared/defaults';
+import { compileAutoSwitchPac } from '../shared/pac';
+import { parseBulkProxies, parseCurlCommand } from '../shared/parsers';
+import { sendRuntimeMessage } from '../shared/runtime';
+import type {
+  AppState,
+  AutoSwitchRule,
+  PacScript,
+  ProviderAccount,
+  ProxyProfile,
+  ProxyProtocol,
+  RuleMatchType,
+} from '../shared/types';
+
+type Section = 'proxies' | 'providers' | 'rules' | 'pac' | 'bypass' | 'settings';
+
+export function Options(): React.ReactElement {
+  const [state, setState] = useState<AppState | null>(null);
+  const [section, setSection] = useState<Section>('proxies');
+  const [toast, setToast] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+
+  // Proxy form state
+  const [editingProxy, setEditingProxy] = useState<Partial<ProxyProfile> | null>(null);
+  const [curlInput, setCurlInput] = useState('');
+  const [bulkInput, setBulkInput] = useState('');
+  const [proxySearch, setProxySearch] = useState('');
+
+  // Provider form state (for adding new subscription URL provider)
+  const [newSubName, setNewSubName] = useState('');
+  const [newSubUrl, setNewSubUrl] = useState('');
+  const [newSubToken, setNewSubToken] = useState('');
+  const [newSubMinutes, setNewSubMinutes] = useState(30);
+
+  // Auto-Switch new rule state
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleType, setRuleType] = useState<RuleMatchType>('domain');
+  const [ruleTarget, setRuleTarget] = useState('direct');
+  const [showPacPreview, setShowPacPreview] = useState(false);
+
+  // PAC script form state
+  const [pacName, setPacName] = useState('');
+  const [pacMode, setPacMode] = useState<'inline' | 'url'>('inline');
+  const [pacUrl, setPacUrl] = useState('');
+  const [pacCode, setPacCode] = useState(
+    'function FindProxyForURL(url, host) {\n  return "DIRECT";\n}'
+  );
+
+  // Bypass textarea state
+  const [bypassText, setBypassText] = useState('');
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  useEffect(() => {
+    void sendRuntimeMessage({ type: 'GET_STATE' }).then((r) => {
+      if (r.state) {
+        setState(r.state);
+        setBypassText(r.state.settings.bypassList.join('\n'));
+      }
+    });
+  }, []);
+
+  const filteredProxies = useMemo(() => {
+    if (!state) return [];
+    const q = proxySearch.trim().toLowerCase();
+    return state.proxies.filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.host.toLowerCase().includes(q) ||
+        (p.countryCode ?? '').toLowerCase().includes(q) ||
+        p.source.toLowerCase().includes(q)
+    );
+  }, [state, proxySearch]);
+
+  const compiledAutoSwitchPac = useMemo(() => {
+    if (!state) return '';
+    return compileAutoSwitchPac(
+      state.autoSwitchRules,
+      state.proxies,
+      state.settings.bypassList,
+      state.active.autoSwitchFallbackId || 'direct'
+    );
+  }, [state]);
+
+  if (!state) {
+    return <div className="empty-state">Loading KiwiProxy settings…</div>;
+  }
+
+  // --- Proxy Actions ---
+  const saveProxy = async () => {
+    if (!editingProxy?.host || !editingProxy.port) {
+      notify('Host and port are required');
+      return;
+    }
+    const now = new Date().toISOString();
+    const profile: ProxyProfile = {
+      id: editingProxy.id || generateId('proxy'),
+      name: editingProxy.name?.trim() || `${editingProxy.host}:${editingProxy.port}`,
+      protocol: (editingProxy.protocol as ProxyProtocol) || 'http',
+      host: editingProxy.host.trim(),
+      port: Number(editingProxy.port),
+      username: editingProxy.username?.trim() || undefined,
+      password: editingProxy.password || undefined,
+      countryCode: editingProxy.countryCode?.trim().toUpperCase() || undefined,
+      color: editingProxy.color || PROFILE_COLORS[0],
+      note: editingProxy.note?.trim() || undefined,
+      source: editingProxy.source || 'manual',
+      providerId: editingProxy.providerId,
+      externalId: editingProxy.externalId,
+      favorite: editingProxy.favorite,
+      createdAt: editingProxy.createdAt || now,
+      updatedAt: now,
+    };
+    const r = await sendRuntimeMessage({ type: 'SAVE_PROXY', proxy: profile });
+    if (r.state) {
+      setState(r.state);
+      setEditingProxy(null);
+      notify(`Saved proxy ${profile.name}`);
+    }
+  };
+
+  const handleImportCurl = async () => {
+    const parsed = parseCurlCommand(curlInput);
+    if (!parsed) {
+      notify('Could not parse cURL command. Include -x/--proxy host:port.');
+      return;
+    }
+    const r = await sendRuntimeMessage({ type: 'SAVE_PROXY', proxy: parsed });
+    if (r.state) {
+      setState(r.state);
+      setCurlInput('');
+      notify(`Imported ${parsed.host}:${parsed.port} from cURL`);
+    }
+  };
+
+  const handleImportBulk = async () => {
+    const list = parseBulkProxies(bulkInput, 'manual');
+    if (list.length === 0) {
+      notify('No valid proxy lines found');
+      return;
+    }
+    const r = await sendRuntimeMessage({ type: 'IMPORT_PROXIES', proxies: list });
+    if (r.state) {
+      setState(r.state);
+      setBulkInput('');
+      notify(`Imported ${list.length} proxies`);
+    }
+  };
+
+  const deleteProxy = async (id: string) => {
+    const r = await sendRuntimeMessage({ type: 'DELETE_PROXY', id });
+    if (r.state) {
+      setState(r.state);
+      notify('Proxy deleted');
+    }
+  };
+
+  const connectProxy = async (id: string) => {
+    const isAct = state.active.mode === 'proxy' && state.active.proxyId === id;
+    const r = await sendRuntimeMessage({
+      type: 'SET_ACTIVE',
+      active: isAct
+        ? { ...state.active, mode: 'direct', proxyId: undefined }
+        : { ...state.active, mode: 'proxy', proxyId: id, pacId: undefined },
+    });
+    if (r.state) setState(r.state);
+  };
+
+  // --- Provider Actions ---
+  const syncProvider = async (id: string) => {
+    setSyncingId(id);
+    const r = await sendRuntimeMessage({ type: 'SYNC_PROVIDER', id });
+    setSyncingId(null);
+    if (r.state) setState(r.state);
+    if (r.result?.ok) {
+      notify(`Synced ${r.result.total} proxies (+${r.result.added} new, -${r.result.removed} removed)`);
+    } else {
+      notify(r.result?.error || r.error || 'Sync failed');
+    }
+  };
+
+  const updateProvider = async (provider: ProviderAccount) => {
+    const r = await sendRuntimeMessage({ type: 'SAVE_PROVIDER', provider });
+    if (r.state) {
+      setState(r.state);
+      notify(`Updated ${provider.name}`);
+    }
+  };
+
+  const addSubscriptionProvider = async () => {
+    if (!newSubName.trim() || !newSubUrl.trim()) {
+      notify('Name and Subscription URL are required');
+      return;
+    }
+    const provider: ProviderAccount = {
+      id: generateId('sub'),
+      type: 'subscription',
+      name: newSubName.trim(),
+      subscriptionUrl: newSubUrl.trim(),
+      token: newSubToken.trim() || undefined,
+      enabled: true,
+      autoSyncMinutes: Math.max(5, Number(newSubMinutes) || 30),
+    };
+    const r = await sendRuntimeMessage({ type: 'SAVE_PROVIDER', provider });
+    if (r.state) {
+      setState(r.state);
+      setNewSubName('');
+      setNewSubUrl('');
+      setNewSubToken('');
+      notify(`Added provider ${provider.name}`);
+      void syncProvider(provider.id);
+    }
+  };
+
+  const deleteProvider = async (id: string) => {
+    const r = await sendRuntimeMessage({ type: 'DELETE_PROVIDER', id });
+    if (r.state) {
+      setState(r.state);
+      notify('Provider removed');
+    }
+  };
+
+  // --- Auto-Switch Actions ---
+  const addRule = async () => {
+    if (!rulePattern.trim()) return;
+    const rule: AutoSwitchRule = {
+      id: generateId('rule'),
+      enabled: true,
+      pattern: rulePattern.trim(),
+      matchType: ruleType,
+      targetId: ruleTarget,
+    };
+    const r = await sendRuntimeMessage({ type: 'ADD_RULE', rule });
+    if (r.state) {
+      setState(r.state);
+      setRulePattern('');
+      notify('Rule added');
+    }
+  };
+
+  const updateRules = async (rules: AutoSwitchRule[]) => {
+    const r = await sendRuntimeMessage({ type: 'SAVE_RULES', rules });
+    if (r.state) setState(r.state);
+  };
+
+  // --- PAC Actions ---
+  const savePac = async () => {
+    if (!pacName.trim()) {
+      notify('PAC name is required');
+      return;
+    }
+    const pac: PacScript = {
+      id: generateId('pac'),
+      name: pacName.trim(),
+      mode: pacMode,
+      url: pacMode === 'url' ? pacUrl.trim() : undefined,
+      code: pacMode === 'inline' ? pacCode : '',
+      updatedAt: new Date().toISOString(),
+    };
+    const r = await sendRuntimeMessage({ type: 'SAVE_PAC', pac });
+    if (r.state) {
+      setState(r.state);
+      setPacName('');
+      setPacUrl('');
+      notify(`Saved PAC script ${pac.name}`);
+    }
+  };
+
+  const deletePac = async (id: string) => {
+    const r = await sendRuntimeMessage({ type: 'DELETE_PAC', id });
+    if (r.state) setState(r.state);
+  };
+
+  // --- Bypass Actions ---
+  const saveBypass = async () => {
+    const list = bypassText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const r = await sendRuntimeMessage({ type: 'SAVE_SETTINGS', settings: { bypassList: list } });
+    if (r.state) {
+      setState(r.state);
+      notify(`Saved ${list.length} bypass entries`);
+    }
+  };
+
+  const resetBypass = async () => {
+    setBypassText(DEFAULT_BYPASS_LIST.join('\n'));
+    const r = await sendRuntimeMessage({
+      type: 'SAVE_SETTINGS',
+      settings: { bypassList: [...DEFAULT_BYPASS_LIST] },
+    });
+    if (r.state) {
+      setState(r.state);
+      notify('Reset bypass list to defaults');
+    }
+  };
+
+  // --- Backup Actions ---
+  const exportBackup = async () => {
+    const r = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' });
+    if (!r.json) return;
+    const blob = new Blob([r.json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kiwi-proxy-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Backup exported');
+  };
+
+  const importBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const text = String(reader.result || '');
+      const r = await sendRuntimeMessage({ type: 'IMPORT_BACKUP', json: text });
+      if (r.ok && r.state) {
+        setState(r.state);
+        setBypassText(r.state.settings.bypassList.join('\n'));
+        notify('Backup restored successfully');
+      } else {
+        notify(r.error || 'Invalid backup file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const navItems: Array<{ id: Section; label: string; icon: React.ReactNode }> = [
+    { id: 'proxies', label: `Proxies (${state.proxies.length})`, icon: <Server size={15} /> },
+    { id: 'providers', label: `Providers (${state.providers.length})`, icon: <Cloud size={15} /> },
+    { id: 'rules', label: `Auto-Switch (${state.autoSwitchRules.length})`, icon: <Sliders size={15} /> },
+    { id: 'pac', label: `PAC Scripts (${state.pacScripts.length})`, icon: <FileCode2 size={15} /> },
+    { id: 'bypass', label: 'Bypass List', icon: <ListFilter size={15} /> },
+    { id: 'settings', label: 'Settings & Backup', icon: <Settings size={15} /> },
+  ];
+
+  return (
+    <div className="options-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <Shield size={20} color="#10b981" />
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>KiwiProxy</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Open Proxy Manager</div>
+          </div>
+        </div>
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            className={`nav-item ${section === item.id ? 'active' : ''}`}
+            onClick={() => setSection(item.id)}
+          >
+            {item.icon}
+            {item.label}
+          </button>
+        ))}
+      </aside>
+
+      <main className="main-content">
+        {/* PROXIES SECTION */}
+        {section === 'proxies' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">Proxies</h1>
+                <p className="page-sub">
+                  Manage synced Proxy-Cheap proxies, subscriptions, and custom manual proxies.
+                </p>
+              </div>
+              <button
+                className="btn btn-primary"
+                onClick={() =>
+                  setEditingProxy({ protocol: 'http', color: PROFILE_COLORS[0], source: 'manual' })
+                }
+              >
+                <Plus size={14} /> Add Custom Proxy
+              </button>
+            </div>
+
+            {editingProxy && (
+              <div className="card">
+                <div className="card-title">
+                  <span>{editingProxy.id ? 'Edit Proxy' : 'New Custom Proxy'}</span>
+                  <button className="btn btn-sm" onClick={() => setEditingProxy(null)}>
+                    Cancel
+                  </button>
+                </div>
+                <div className="grid-3">
+                  <div className="field">
+                    <label>Name</label>
+                    <input
+                      className="input"
+                      placeholder="My US Proxy"
+                      value={editingProxy.name ?? ''}
+                      onChange={(e) => setEditingProxy({ ...editingProxy, name: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Protocol</label>
+                    <select
+                      className="select"
+                      value={editingProxy.protocol ?? 'http'}
+                      onChange={(e) =>
+                        setEditingProxy({
+                          ...editingProxy,
+                          protocol: e.target.value as ProxyProtocol,
+                        })
+                      }
+                    >
+                      <option value="http">HTTP</option>
+                      <option value="https">HTTPS</option>
+                      <option value="socks5">SOCKS5</option>
+                      <option value="socks4">SOCKS4</option>
+                      <option value="quic">QUIC</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Country Code (2-letter)</label>
+                    <input
+                      className="input"
+                      placeholder="US, HK, SG…"
+                      maxLength={2}
+                      value={editingProxy.countryCode ?? ''}
+                      onChange={(e) =>
+                        setEditingProxy({ ...editingProxy, countryCode: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Host / IP</label>
+                    <input
+                      className="input"
+                      placeholder="1.2.3.4 or proxy.example.com"
+                      value={editingProxy.host ?? ''}
+                      onChange={(e) => setEditingProxy({ ...editingProxy, host: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Port</label>
+                    <input
+                      className="input"
+                      type="number"
+                      placeholder="8080"
+                      value={editingProxy.port ?? ''}
+                      onChange={(e) =>
+                        setEditingProxy({ ...editingProxy, port: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Username (optional)</label>
+                    <input
+                      className="input"
+                      value={editingProxy.username ?? ''}
+                      onChange={(e) =>
+                        setEditingProxy({ ...editingProxy, username: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Password (optional)</label>
+                    <input
+                      className="input"
+                      type="password"
+                      value={editingProxy.password ?? ''}
+                      onChange={(e) =>
+                        setEditingProxy({ ...editingProxy, password: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+                <button className="btn btn-primary" onClick={() => void saveProxy()}>
+                  Save Proxy
+                </button>
+              </div>
+            )}
+
+            <div className="card">
+              <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+                <input
+                  className="input"
+                  placeholder="Filter by name, IP, country, or source…"
+                  value={proxySearch}
+                  onChange={(e) => setProxySearch(e.target.value)}
+                />
+              </div>
+
+              {filteredProxies.length === 0 ? (
+                <div className="empty-state">
+                  No proxies yet. Sync your Proxy-Cheap account under <strong>Providers</strong> or
+                  add a custom proxy above.
+                </div>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Endpoint</th>
+                      <th>Auth</th>
+                      <th>Source</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredProxies.map((p) => {
+                      const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
+                      return (
+                        <tr key={p.id}>
+                          <td>
+                            <strong>
+                              {countryCodeToFlag(p.countryCode)} {p.name}
+                            </strong>
+                          </td>
+                          <td>
+                            <code>
+                              {p.protocol}://{p.host}:{p.port}
+                            </code>
+                          </td>
+                          <td>{p.username ? 'User/Pass' : 'None / IP'}</td>
+                          <td>
+                            <span
+                              className={`pill ${p.source === 'proxy-cheap' ? 'pill-green' : 'pill-blue'}`}
+                            >
+                              {p.source}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className={`btn btn-sm ${isAct ? 'btn-danger' : 'btn-primary'}`}
+                                onClick={() => void connectProxy(p.id)}
+                              >
+                                {isAct ? 'Disconnect' : 'Connect'}
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => setEditingProxy(p)}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                className="btn btn-sm btn-danger"
+                                onClick={() => void deleteProxy(p.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="grid-2">
+              <div className="card">
+                <div className="card-title">Import from cURL</div>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  placeholder="curl -x http://user:pass@1.2.3.4:8080 https://example.com"
+                  value={curlInput}
+                  onChange={(e) => setCurlInput(e.target.value)}
+                />
+                <div style={{ marginTop: 8 }}>
+                  <button className="btn" onClick={() => void handleImportCurl()}>
+                    Parse &amp; Import cURL
+                  </button>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-title">Bulk Import (Lines or JSON)</div>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  placeholder={'host:port:user:pass\nhttp://user:pass@host:port\nsocks5://host:port'}
+                  value={bulkInput}
+                  onChange={(e) => setBulkInput(e.target.value)}
+                />
+                <div style={{ marginTop: 8 }}>
+                  <button className="btn" onClick={() => void handleImportBulk()}>
+                    Import Bulk List
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* PROVIDERS SECTION */}
+        {section === 'providers' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">Proxy Providers</h1>
+                <p className="page-sub">
+                  Auto-populate and keep proxies updated from Proxy-Cheap and URL/API subscriptions.
+                </p>
+              </div>
+            </div>
+
+            {state.providers.map((prov) => (
+              <div className="card" key={prov.id}>
+                <div className="card-title">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>{prov.name}</span>
+                    <span className={`pill ${prov.authenticated ? 'pill-green' : 'pill-amber'}`}>
+                      {prov.authenticated ? 'Connected' : 'Not Connected'}
+                    </span>
+                    <span className="pill">{prov.proxyCount ?? 0} proxies</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {prov.type === 'proxy-cheap' && (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => chrome.tabs.create({ url: PROXY_CHEAP_APP_URL })}
+                      >
+                        Login on Proxy-Cheap <ExternalLink size={12} />
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={syncingId === prov.id}
+                      onClick={() => void syncProvider(prov.id)}
+                    >
+                      <RefreshCw size={12} className={syncingId === prov.id ? 'spin' : ''} />
+                      Sync Now
+                    </button>
+                    {prov.type !== 'proxy-cheap' && (
+                      <button
+                        className="btn btn-sm btn-danger"
+                        onClick={() => void deleteProvider(prov.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10 }}>
+                  {prov.type === 'proxy-cheap'
+                    ? 'Automatically uses your browser login session on app.proxy-cheap.com and re-syncs whenever you log in or on schedule.'
+                    : `URL: ${prov.subscriptionUrl}`}
+                  {prov.lastSyncedAt && (
+                    <div>Last synced: {new Date(prov.lastSyncedAt).toLocaleString()}</div>
+                  )}
+                  {prov.lastError && (
+                    <div style={{ color: '#fca5a5', marginTop: 4 }}>{prov.lastError}</div>
+                  )}
+                </div>
+
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Auto-sync Interval (minutes)</label>
+                    <input
+                      className="input"
+                      type="number"
+                      min={5}
+                      value={prov.autoSyncMinutes}
+                      onChange={(e) =>
+                        void updateProvider({
+                          ...prov,
+                          autoSyncMinutes: Math.max(5, Number(e.target.value) || 15),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Optional Bearer Token Override</label>
+                    <input
+                      className="input"
+                      type="password"
+                      placeholder="Leave blank to use browser session cookie"
+                      value={prov.token ?? ''}
+                      onChange={(e) =>
+                        void updateProvider({ ...prov, token: e.target.value || undefined })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <div className="card">
+              <div className="card-title">Add URL Subscription / External Proxy API</div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+                Works with Webshare download URLs, IPRoyal, Smartproxy/Decodo, or any plain-text /
+                JSON proxy list endpoint.
+              </p>
+              <div className="grid-2">
+                <div className="field">
+                  <label>Provider Name</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. Webshare, Work Proxies"
+                    value={newSubName}
+                    onChange={(e) => setNewSubName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Auto-sync Minutes</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={5}
+                    value={newSubMinutes}
+                    onChange={(e) => setNewSubMinutes(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>Subscription URL</label>
+                <input
+                  className="input"
+                  placeholder="https://proxy.webshare.io/api/v2/proxy/list/download/..."
+                  value={newSubUrl}
+                  onChange={(e) => setNewSubUrl(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Authorization Token (optional)</label>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="Optional Bearer token"
+                  value={newSubToken}
+                  onChange={(e) => setNewSubToken(e.target.value)}
+                />
+              </div>
+              <button className="btn btn-primary" onClick={() => void addSubscriptionProvider()}>
+                <Plus size={14} /> Add &amp; Sync Provider
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* AUTO-SWITCH SECTION */}
+        {section === 'rules' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">Auto-Switch Rules</h1>
+                <p className="page-sub">
+                  Route specific domains or URL patterns through chosen proxies or DIRECT.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn" onClick={() => setShowPacPreview(!showPacPreview)}>
+                  {showPacPreview ? 'Hide' : 'Preview'} Generated PAC
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const r = await sendRuntimeMessage({
+                      type: 'SET_ACTIVE',
+                      active: {
+                        ...state.active,
+                        mode: 'auto-switch',
+                        autoSwitchFallbackId: state.active.autoSwitchFallbackId || 'direct',
+                      },
+                    });
+                    if (r.state) {
+                      setState(r.state);
+                      notify('Auto-Switch activated');
+                    }
+                  }}
+                >
+                  {state.active.mode === 'auto-switch' ? 'Active' : 'Activate Auto-Switch'}
+                </button>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="grid-3">
+                <div className="field">
+                  <label>Match Type</label>
+                  <select
+                    className="select"
+                    value={ruleType}
+                    onChange={(e) => setRuleType(e.target.value as RuleMatchType)}
+                  >
+                    <option value="domain">Domain (+ subdomains)</option>
+                    <option value="wildcard">Wildcard (*)</option>
+                    <option value="exact">Exact Host</option>
+                    <option value="regex">Regex (URL)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Pattern</label>
+                  <input
+                    className="input"
+                    placeholder="example.com or *.internal.net"
+                    value={rulePattern}
+                    onChange={(e) => setRulePattern(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Route Via</label>
+                  <select
+                    className="select"
+                    value={ruleTarget}
+                    onChange={(e) => setRuleTarget(e.target.value)}
+                  >
+                    <option value="direct">DIRECT (No Proxy)</option>
+                    {state.proxies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.host}:{p.port})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <button className="btn btn-primary" onClick={() => void addRule()}>
+                <Plus size={14} /> Add Rule
+              </button>
+            </div>
+
+            <div className="card">
+              <div className="field" style={{ maxWidth: 340 }}>
+                <label>Default Fallback (when no rule matches)</label>
+                <select
+                  className="select"
+                  value={state.active.autoSwitchFallbackId || 'direct'}
+                  onChange={async (e) => {
+                    const r = await sendRuntimeMessage({
+                      type: 'SET_ACTIVE',
+                      active: { ...state.active, autoSwitchFallbackId: e.target.value },
+                    });
+                    if (r.state) setState(r.state);
+                  }}
+                >
+                  <option value="direct">DIRECT</option>
+                  {state.proxies.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.host}:{p.port})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {state.autoSwitchRules.length === 0 ? (
+                <div className="empty-state">No Auto-Switch rules yet.</div>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>On</th>
+                      <th>Type</th>
+                      <th>Pattern</th>
+                      <th>Target</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.autoSwitchRules.map((rule) => {
+                      const targetProxy = state.proxies.find((p) => p.id === rule.targetId);
+                      return (
+                        <tr key={rule.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled}
+                              onChange={() =>
+                                void updateRules(
+                                  state.autoSwitchRules.map((r) =>
+                                    r.id === rule.id ? { ...r, enabled: !r.enabled } : r
+                                  )
+                                )
+                              }
+                            />
+                          </td>
+                          <td>
+                            <span className="pill">{rule.matchType}</span>
+                          </td>
+                          <td>
+                            <code>{rule.pattern}</code>
+                          </td>
+                          <td>
+                            {rule.targetId === 'direct'
+                              ? 'DIRECT'
+                              : targetProxy?.name ?? 'Missing proxy'}
+                          </td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className="btn btn-sm btn-danger"
+                                onClick={() =>
+                                  void updateRules(
+                                    state.autoSwitchRules.filter((r) => r.id !== rule.id)
+                                  )
+                                }
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {showPacPreview && (
+              <div className="card">
+                <div className="card-title">Compiled Auto-Switch PAC Script</div>
+                <textarea className="textarea" rows={12} readOnly value={compiledAutoSwitchPac} />
+              </div>
+            )}
+          </>
+        )}
+
+        {/* PAC SCRIPTS SECTION */}
+        {section === 'pac' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">PAC Scripts</h1>
+                <p className="page-sub">Add inline FindProxyForURL scripts or remote PAC URLs.</p>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="grid-2">
+                <div className="field">
+                  <label>Script Name</label>
+                  <input
+                    className="input"
+                    placeholder="Corporate PAC"
+                    value={pacName}
+                    onChange={(e) => setPacName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Source Type</label>
+                  <select
+                    className="select"
+                    value={pacMode}
+                    onChange={(e) => setPacMode(e.target.value as 'inline' | 'url')}
+                  >
+                    <option value="inline">Inline JavaScript</option>
+                    <option value="url">Remote PAC URL</option>
+                  </select>
+                </div>
+              </div>
+              {pacMode === 'url' ? (
+                <div className="field">
+                  <label>PAC URL</label>
+                  <input
+                    className="input"
+                    placeholder="https://example.com/proxy.pac"
+                    value={pacUrl}
+                    onChange={(e) => setPacUrl(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <div className="field">
+                  <label>PAC Source Code</label>
+                  <textarea
+                    className="textarea"
+                    rows={6}
+                    value={pacCode}
+                    onChange={(e) => setPacCode(e.target.value)}
+                  />
+                </div>
+              )}
+              <button className="btn btn-primary" onClick={() => void savePac()}>
+                <Plus size={14} /> Save PAC Script
+              </button>
+            </div>
+
+            <div className="card">
+              {state.pacScripts.length === 0 ? (
+                <div className="empty-state">No PAC scripts saved yet.</div>
+              ) : (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.pacScripts.map((pac) => {
+                      const isAct = state.active.mode === 'pac' && state.active.pacId === pac.id;
+                      return (
+                        <tr key={pac.id}>
+                          <td>
+                            <strong>{pac.name}</strong>
+                          </td>
+                          <td>{pac.mode === 'url' ? pac.url : 'Inline script'}</td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className={`btn btn-sm ${isAct ? 'btn-danger' : 'btn-primary'}`}
+                                onClick={async () => {
+                                  const r = await sendRuntimeMessage({
+                                    type: 'SET_ACTIVE',
+                                    active: isAct
+                                      ? { ...state.active, mode: 'direct', pacId: undefined }
+                                      : { ...state.active, mode: 'pac', pacId: pac.id },
+                                  });
+                                  if (r.state) setState(r.state);
+                                }}
+                              >
+                                {isAct ? 'Deactivate' : 'Activate'}
+                              </button>
+                              <button
+                                className="btn btn-sm btn-danger"
+                                onClick={() => void deletePac(pac.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* BYPASS LIST SECTION */}
+        {section === 'bypass' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">Bypass List</h1>
+                <p className="page-sub">
+                  Domains, wildcards, and CIDR ranges that always connect directly (one per line).
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn" onClick={() => void resetBypass()}>
+                  Reset Defaults
+                </button>
+                <button className="btn btn-primary" onClick={() => void saveBypass()}>
+                  Save Bypass List
+                </button>
+              </div>
+            </div>
+            <div className="card">
+              <textarea
+                className="textarea"
+                rows={16}
+                value={bypassText}
+                onChange={(e) => setBypassText(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {/* SETTINGS & BACKUP SECTION */}
+        {section === 'settings' && (
+          <>
+            <div className="page-header">
+              <div>
+                <h1 className="page-title">Settings &amp; Backup</h1>
+                <p className="page-sub">
+                  Incognito behavior, WebRTC protection, and JSON backup/restore.
+                </p>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-title">Incognito &amp; Privacy</div>
+              <div className="grid-2">
+                <div className="field">
+                  <label>Default Proxy Scope</label>
+                  <select
+                    className="select"
+                    value={state.settings.proxyScope}
+                    onChange={async (e) => {
+                      const r = await sendRuntimeMessage({
+                        type: 'SAVE_SETTINGS',
+                        settings: { proxyScope: e.target.value as 'regular' | 'regular_only' },
+                      });
+                      if (r.state) {
+                        setState(r.state);
+                        notify('Proxy scope updated');
+                      }
+                    }}
+                  >
+                    <option value="regular">Normal + Incognito (Recommended)</option>
+                    <option value="regular_only">Normal Windows Only (Skip Incognito)</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label>Incognito Window Override</label>
+                  <select
+                    className="select"
+                    value={state.settings.incognitoOverride}
+                    onChange={async (e) => {
+                      const r = await sendRuntimeMessage({
+                        type: 'SAVE_SETTINGS',
+                        settings: { incognitoOverride: e.target.value },
+                      });
+                      if (r.state) {
+                        setState(r.state);
+                        notify('Incognito override updated');
+                      }
+                    }}
+                  >
+                    <option value="inherit">Inherit from Default Scope</option>
+                    <option value="direct">Always DIRECT in Incognito</option>
+                    {state.proxies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        Always use {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={state.settings.webrtcProtection}
+                  onChange={async (e) => {
+                    const r = await sendRuntimeMessage({
+                      type: 'SAVE_SETTINGS',
+                      settings: { webrtcProtection: e.target.checked },
+                    });
+                    if (r.state) setState(r.state);
+                  }}
+                />
+                <span>
+                  Enable WebRTC IP leak protection (<code>disable_non_proxied_udp</code> while proxy
+                  is active)
+                </span>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={state.settings.showBadge}
+                  onChange={async (e) => {
+                    const r = await sendRuntimeMessage({
+                      type: 'SAVE_SETTINGS',
+                      settings: { showBadge: e.target.checked },
+                    });
+                    if (r.state) setState(r.state);
+                  }}
+                />
+                <span>Show active proxy badge on toolbar icon</span>
+              </label>
+            </div>
+
+            <div className="card">
+              <div className="card-title">Backup &amp; Restore</div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+                Export all custom proxies, Auto-Switch rules, PAC scripts, bypass list, and
+                settings. Restore also supports importing existing Proxy-Cheap backup JSON files.
+              </p>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                <button className="btn btn-primary" onClick={() => void exportBackup()}>
+                  <Download size={14} /> Export Backup JSON
+                </button>
+                <label className="btn" style={{ cursor: 'pointer' }}>
+                  <Upload size={14} /> Import Backup JSON
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={importBackupFile}
+                  />
+                </label>
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

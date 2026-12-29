@@ -1,0 +1,79 @@
+import type { AppSettings, AppState, ProviderAccount } from './types';
+
+export const DEFAULT_BYPASS_LIST: string[] = [
+  'localhost',
+  '*.localhost',
+  '127.0.0.1',
+  '127.0.0.0/8',
+  '::1',
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '169.254.0.0/16',
+  '100.64.0.0/10',
+  'fe80::/10',
+  'fc00::/7',
+  '*.local',
+  '*.lan',
+  '*.home.arpa',
+  '*.internal',
+  '*.ts.net',
+];
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  proxyScope: 'regular',
+  incognitoOverride: 'inherit',
+  webrtcProtection: true,
+  autoSyncEnabled: true,
+  bypassList: [...DEFAULT_BYPASS_LIST],
+  showBadge: true,
+};
+
+export const DEFAULT_PROXY_CHEAP_PROVIDER: ProviderAccount = {
+  id: 'provider-proxy-cheap',
+  type: 'proxy-cheap',
+  name: 'Proxy-Cheap',
+  enabled: true,
+  autoSyncMinutes: 15,
+  authenticated: false,
+};
+
+export const DEFAULT_STATE: AppState = {
+  proxies: [],
+  pacScripts: [],
+  autoSwitchRules: [],
+  providers: [DEFAULT_PROXY_CHEAP_PROVIDER],
+  active: {
+    mode: 'direct',
+    autoSwitchFallbackId: 'direct',
+  },
+  settings: { ...DEFAULT_SETTINGS },
+};
+
+export const PROFILE_COLORS = [
+  '#10b981', // emerald
+  '#3b82f6', // blue
+  '#8b5cf6', // violet
+  '#f59e0b', // amber
+  '#ef4444', // red
+  '#ec4899', // pink
+  '#06b6d4', // cyan
+  '#84cc16', // lime
+];
+
+export function countryCodeToFlag(code?: string): string {
+  if (!code || code.length !== 2) return '🌐';
+  const upper = code.toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper)) return '🌐';
+  return String.fromCodePoint(
+    upper.charCodeAt(0) + 127397,
+    upper.charCodeAt(1) + 127397
+  );
+}
+
+export function generateId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}

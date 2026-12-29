@@ -1,0 +1,172 @@
+import type { AppState, ProviderAccount, ProxyProfile, SyncResult } from '../shared/types';
+import { proxyCheapProvider } from './proxyCheap';
+import { subscriptionProvider } from './subscription';
+import type { ProxyProviderAdapter } from './types';
+
+const ADAPTERS: Record<ProviderAccount['type'], ProxyProviderAdapter> = {
+  'proxy-cheap': proxyCheapProvider,
+  subscription: subscriptionProvider,
+};
+
+export function getProviderAdapter(type: ProviderAccount['type']): ProxyProviderAdapter {
+  return ADAPTERS[type];
+}
+
+/**
+ * Merges freshly fetched proxies for a provider into existing state,
+ * preserving stable IDs, favorites, and custom colors for existing proxies.
+ */
+export function mergeProviderProxies(
+  existingProxies: ProxyProfile[],
+  providerId: string,
+  fetched: ProxyProfile[]
+): {
+  proxies: ProxyProfile[];
+  added: number;
+  updated: number;
+  removed: number;
+  activeRemoved: boolean;
+  removedIds: Set<string>;
+} {
+  const otherProxies = existingProxies.filter((p) => p.providerId !== providerId);
+  const oldProviderProxies = existingProxies.filter((p) => p.providerId === providerId);
+
+  const byExternal = new Map<string, ProxyProfile>();
+  const byHostPort = new Map<string, ProxyProfile>();
+  for (const old of oldProviderProxies) {
+    if (old.externalId) byExternal.set(old.externalId, old);
+    byHostPort.set(`${old.host}:${old.port}`, old);
+  }
+
+  let added = 0;
+  let updated = 0;
+  const keptOldIds = new Set<string>();
+  const mergedForProvider: ProxyProfile[] = [];
+
+  for (const fresh of fetched) {
+    const match =
+      (fresh.externalId ? byExternal.get(fresh.externalId) : undefined) ??
+      byHostPort.get(`${fresh.host}:${fresh.port}`);
+
+    if (match) {
+      keptOldIds.add(match.id);
+      updated += 1;
+      mergedForProvider.push({
+        ...fresh,
+        id: match.id,
+        favorite: match.favorite,
+        color: match.color,
+        createdAt: match.createdAt,
+      });
+    } else {
+      added += 1;
+      mergedForProvider.push(fresh);
+    }
+  }
+
+  const removedIds = new Set<string>();
+  for (const old of oldProviderProxies) {
+    if (!keptOldIds.has(old.id)) {
+      removedIds.add(old.id);
+    }
+  }
+
+  return {
+    proxies: [...otherProxies, ...mergedForProvider],
+    added,
+    updated,
+    removed: removedIds.size,
+    activeRemoved: false,
+    removedIds,
+  };
+}
+
+export async function syncSingleProvider(
+  state: AppState,
+  providerId: string
+): Promise<{ nextState: AppState; result: SyncResult }> {
+  const account = state.providers.find((p) => p.id === providerId);
+  if (!account) {
+    return {
+      nextState: state,
+      result: {
+        providerId,
+        ok: false,
+        authenticated: false,
+        added: 0,
+        updated: 0,
+        removed: 0,
+        total: 0,
+        error: 'Provider not found',
+      },
+    };
+  }
+
+  const adapter = getProviderAdapter(account.type);
+  const fetched = await adapter.fetchProxies(account);
+  const now = new Date().toISOString();
+
+  // If unauthenticated or API error, preserve existing proxies instead of wiping on transient network glitch,
+  // unless explicitly unauthenticated for proxy-cheap (logged out).
+  if (fetched.error && fetched.proxies.length === 0) {
+    const updatedProviders = state.providers.map((p) =>
+      p.id === providerId
+        ? {
+            ...p,
+            authenticated: fetched.authenticated,
+            lastError: fetched.error,
+          }
+        : p
+    );
+    return {
+      nextState: { ...state, providers: updatedProviders },
+      result: {
+        providerId,
+        ok: false,
+        authenticated: fetched.authenticated,
+        added: 0,
+        updated: 0,
+        removed: 0,
+        total: state.proxies.filter((p) => p.providerId === providerId).length,
+        error: fetched.error,
+      },
+    };
+  }
+
+  const merged = mergeProviderProxies(state.proxies, providerId, fetched.proxies);
+  const updatedProviders = state.providers.map((p) =>
+    p.id === providerId
+      ? {
+          ...p,
+          authenticated: fetched.authenticated,
+          lastSyncedAt: now,
+          lastError: undefined,
+          proxyCount: fetched.proxies.length,
+        }
+      : p
+  );
+
+  // If active proxy was removed, cleanly disconnect so user isn't stuck on a dead proxy
+  let nextActive = state.active;
+  if (nextActive.mode === 'proxy' && nextActive.proxyId && merged.removedIds.has(nextActive.proxyId)) {
+    nextActive = { ...nextActive, mode: 'direct', proxyId: undefined };
+  }
+
+  return {
+    nextState: {
+      ...state,
+      proxies: merged.proxies,
+      providers: updatedProviders,
+      active: nextActive,
+    },
+    result: {
+      providerId,
+      ok: true,
+      authenticated: fetched.authenticated,
+      added: merged.added,
+      updated: merged.updated,
+      removed: merged.removed,
+      total: fetched.proxies.length,
+    },
+  };
+}

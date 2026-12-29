@@ -1,0 +1,186 @@
+import { compileAutoSwitchPac } from '../shared/pac';
+import type { AppState, ProxyProfile } from '../shared/types';
+
+function buildFixedServerConfig(
+  proxy: ProxyProfile,
+  bypassList: string[]
+): chrome.proxy.ProxyConfig {
+  return {
+    mode: 'fixed_servers',
+    rules: {
+      singleProxy: {
+        scheme: proxy.protocol,
+        host: proxy.host,
+        port: Number(proxy.port),
+      },
+      bypassList: bypassList.filter(Boolean),
+    },
+  };
+}
+
+function buildPrimaryProxyConfig(state: AppState): {
+  config: chrome.proxy.ProxyConfig | null;
+  active: boolean;
+  badgeText: string;
+  badgeColor: string;
+  title: string;
+} {
+  const { active, proxies, pacScripts, autoSwitchRules, settings } = state;
+
+  if (active.mode === 'proxy' && active.proxyId) {
+    const proxy = proxies.find((p) => p.id === active.proxyId);
+    if (proxy) {
+      const badge = (proxy.countryCode || proxy.protocol.slice(0, 3)).toUpperCase();
+      return {
+        config: buildFixedServerConfig(proxy, settings.bypassList),
+        active: true,
+        badgeText: badge,
+        badgeColor: proxy.color || '#10b981',
+        title: `KiwiProxy — ${proxy.name} (${proxy.protocol.toUpperCase()} ${proxy.host}:${proxy.port})`,
+      };
+    }
+  }
+
+  if (active.mode === 'pac' && active.pacId) {
+    const pac = pacScripts.find((p) => p.id === active.pacId);
+    if (pac) {
+      const pacScript: chrome.proxy.PacScript =
+        pac.mode === 'url' && pac.url
+          ? { url: pac.url, mandatory: false }
+          : { data: pac.code, mandatory: false };
+      return {
+        config: { mode: 'pac_script', pacScript },
+        active: true,
+        badgeText: 'PAC',
+        badgeColor: pac.color || '#8b5cf6',
+        title: `KiwiProxy — PAC: ${pac.name}`,
+      };
+    }
+  }
+
+  if (active.mode === 'auto-switch') {
+    const pacCode = compileAutoSwitchPac(
+      autoSwitchRules,
+      proxies,
+      settings.bypassList,
+      active.autoSwitchFallbackId || 'direct'
+    );
+    return {
+      config: { mode: 'pac_script', pacScript: { data: pacCode, mandatory: false } },
+      active: true,
+      badgeText: 'AUTO',
+      badgeColor: '#3b82f6',
+      title: `KiwiProxy — Auto-Switch (${autoSwitchRules.filter((r) => r.enabled).length} rules)`,
+    };
+  }
+
+  return {
+    config: null,
+    active: false,
+    badgeText: '',
+    badgeColor: '#64748b',
+    title: 'KiwiProxy — Direct (Disconnected)',
+  };
+}
+
+async function isIncognitoAllowed(): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      chrome.extension.isAllowedIncognitoAccess((allowed) => resolve(Boolean(allowed)));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function applyWebRtcPolicy(protect: boolean): Promise<void> {
+  try {
+    if (!chrome.privacy?.network?.webRTCIPHandlingPolicy) return;
+    await chrome.privacy.network.webRTCIPHandlingPolicy.set({
+      value: protect ? 'disable_non_proxied_udp' : 'default',
+    });
+  } catch (err) {
+    console.warn('[KiwiProxy] WebRTC policy update skipped:', err);
+  }
+}
+
+async function updateActionUi(
+  active: boolean,
+  badgeText: string,
+  badgeColor: string,
+  title: string,
+  showBadge: boolean
+): Promise<void> {
+  try {
+    const suffix = active ? '' : '-inactive';
+    await chrome.action.setIcon({
+      path: {
+        16: `icons/icon16${suffix}.png`,
+        32: `icons/icon32${suffix}.png`,
+        48: `icons/icon48${suffix}.png`,
+        128: `icons/icon128${suffix}.png`,
+      },
+    });
+    await chrome.action.setTitle({ title });
+    await chrome.action.setBadgeText({ text: showBadge && active ? badgeText : '' });
+    if (showBadge && active) {
+      await chrome.action.setBadgeBackgroundColor({ color: badgeColor });
+    }
+  } catch (err) {
+    console.warn('[KiwiProxy] Action UI update error:', err);
+  }
+}
+
+export async function applyProxyState(state: AppState): Promise<void> {
+  const primary = buildPrimaryProxyConfig(state);
+  const incognitoAllowed = await isIncognitoAllowed();
+  const override = state.settings.incognitoOverride || 'inherit';
+
+  // Clear stale scopes first so switching between regular / regular_only / incognito_persistent is clean
+  if (incognitoAllowed) {
+    try {
+      await chrome.proxy.settings.clear({ scope: 'incognito_persistent' });
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!primary.config) {
+    await chrome.proxy.settings.clear({ scope: 'regular' });
+  } else {
+    const useRegularOnly =
+      state.settings.proxyScope === 'regular_only' ||
+      (incognitoAllowed && override !== 'inherit');
+    await chrome.proxy.settings.set({
+      value: primary.config,
+      scope: useRegularOnly ? 'regular_only' : 'regular',
+    });
+  }
+
+  // Apply explicit Incognito override if configured and extension has Incognito access
+  if (incognitoAllowed && override !== 'inherit') {
+    if (override === 'direct') {
+      await chrome.proxy.settings.set({
+        value: { mode: 'direct' },
+        scope: 'incognito_persistent',
+      });
+    } else {
+      const incProxy = state.proxies.find((p) => p.id === override);
+      if (incProxy) {
+        await chrome.proxy.settings.set({
+          value: buildFixedServerConfig(incProxy, state.settings.bypassList),
+          scope: 'incognito_persistent',
+        });
+      }
+    }
+  }
+
+  await applyWebRtcPolicy(primary.active && state.settings.webrtcProtection);
+  await updateActionUi(
+    primary.active,
+    primary.badgeText,
+    primary.badgeColor,
+    primary.title,
+    state.settings.showBadge
+  );
+}

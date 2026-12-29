@@ -1,0 +1,431 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ExternalLink,
+  Globe,
+  Power,
+  RefreshCw,
+  Settings,
+  Shield,
+  ShieldOff,
+  Sliders,
+  Star,
+} from 'lucide-react';
+import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import { countryCodeToFlag } from '../shared/defaults';
+import { extractHostname } from '../shared/parsers';
+import { sendRuntimeMessage } from '../shared/runtime';
+import type { AppState, IpCheckResult, ProxyProfile } from '../shared/types';
+
+type FilterTab = 'all' | 'favorites' | 'proxy-cheap' | 'manual' | 'pac';
+
+export function Popup(): React.ReactElement {
+  const [state, setState] = useState<AppState | null>(null);
+  const [search, setSearch] = useState('');
+  const [tab, setTab] = useState<FilterTab>('all');
+  const [syncing, setSyncing] = useState(false);
+  const [checkingIp, setCheckingIp] = useState(false);
+  const [ipInfo, setIpInfo] = useState<IpCheckResult | null>(null);
+  const [currentHost, setCurrentHost] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    void sendRuntimeMessage({ type: 'GET_STATE' }).then((r) => {
+      if (r.state) setState(r.state);
+    });
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      setCurrentHost(extractHostname(tabs[0]?.url));
+    });
+  }, []);
+
+  const activeProxy = useMemo(() => {
+    if (!state || state.active.mode !== 'proxy') return null;
+    return state.proxies.find((p) => p.id === state.active.proxyId) ?? null;
+  }, [state]);
+
+  const activePac = useMemo(() => {
+    if (!state || state.active.mode !== 'pac') return null;
+    return state.pacScripts.find((p) => p.id === state.active.pacId) ?? null;
+  }, [state]);
+
+  const pcProvider = useMemo(
+    () => state?.providers.find((p) => p.type === 'proxy-cheap') ?? null,
+    [state]
+  );
+
+  const isHostBypassed = useMemo(() => {
+    if (!state || !currentHost) return false;
+    return state.settings.bypassList.includes(currentHost);
+  }, [state, currentHost]);
+
+  const filteredProxies = useMemo(() => {
+    if (!state) return [];
+    const q = search.trim().toLowerCase();
+    return [...state.proxies]
+      .filter((p) => {
+        if (tab === 'favorites' && !p.favorite) return false;
+        if (tab === 'proxy-cheap' && p.source !== 'proxy-cheap') return false;
+        if (tab === 'manual' && p.source === 'proxy-cheap') return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.host.toLowerCase().includes(q) ||
+          (p.countryCode ?? '').toLowerCase().includes(q) ||
+          (p.note ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)));
+  }, [state, search, tab]);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2600);
+  };
+
+  const setDirect = async () => {
+    const r = await sendRuntimeMessage({
+      type: 'SET_ACTIVE',
+      active: { ...state?.active, mode: 'direct', proxyId: undefined, pacId: undefined },
+    });
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+    }
+  };
+
+  const connectProxy = async (proxy: ProxyProfile) => {
+    const r = await sendRuntimeMessage({
+      type: 'SET_ACTIVE',
+      active: { ...state?.active, mode: 'proxy', proxyId: proxy.id, pacId: undefined },
+    });
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+    }
+  };
+
+  const enableAutoSwitch = async () => {
+    const r = await sendRuntimeMessage({
+      type: 'SET_ACTIVE',
+      active: {
+        ...state?.active,
+        mode: 'auto-switch',
+        proxyId: undefined,
+        pacId: undefined,
+        autoSwitchFallbackId: state?.active.autoSwitchFallbackId || 'direct',
+      },
+    });
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+    }
+  };
+
+  const activatePac = async (pacId: string) => {
+    const r = await sendRuntimeMessage({
+      type: 'SET_ACTIVE',
+      active: { ...state?.active, mode: 'pac', pacId, proxyId: undefined },
+    });
+    if (r.state) setState(r.state);
+  };
+
+  const toggleFavorite = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const r = await sendRuntimeMessage({ type: 'TOGGLE_FAVORITE', id });
+    if (r.state) setState(r.state);
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    const r = await sendRuntimeMessage({ type: 'SYNC_ALL_PROVIDERS' });
+    setSyncing(false);
+    if (r.state) setState(r.state);
+    const first = r.results?.[0];
+    if (first?.ok) {
+      showNotice(`Synced ${first.total} proxies (+${first.added} new)`);
+    } else if (first?.error) {
+      showNotice(first.error);
+    }
+  };
+
+  const handleCheckIp = async () => {
+    setCheckingIp(true);
+    const r = await sendRuntimeMessage({ type: 'CHECK_IP' });
+    setCheckingIp(false);
+    if (r.ipResult) setIpInfo(r.ipResult);
+  };
+
+  const toggleBypassCurrentHost = async () => {
+    if (!currentHost) return;
+    const r = await sendRuntimeMessage(
+      isHostBypassed
+        ? { type: 'REMOVE_BYPASS_HOST', host: currentHost }
+        : { type: 'ADD_BYPASS_HOST', host: currentHost }
+    );
+    if (r.state) {
+      setState(r.state);
+      showNotice(isHostBypassed ? `Removed ${currentHost} from bypass` : `Bypassed ${currentHost}`);
+    }
+  };
+
+  const openOptions = () => {
+    chrome.runtime.openOptionsPage();
+  };
+
+  const openProxyCheapLogin = () => {
+    chrome.tabs.create({ url: PROXY_CHEAP_APP_URL });
+  };
+
+  if (!state) {
+    return <div className="popup-root empty-state">Loading KiwiProxy…</div>;
+  }
+
+  const isConnected = state.active.mode !== 'direct';
+
+  return (
+    <div className="popup-root">
+      <div className="popup-header">
+        <div className="brand">
+          <span className={`brand-dot ${isConnected ? 'active' : ''}`} />
+          <span>KiwiProxy</span>
+        </div>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            className="btn btn-sm"
+            onClick={handleSync}
+            disabled={syncing}
+            title="Sync Proxy-Cheap & Subscriptions"
+          >
+            <RefreshCw size={12} className={syncing ? 'spin' : ''} />
+            Sync
+          </button>
+          <button className="btn btn-sm" onClick={openOptions} title="Open Full Manager">
+            <Settings size={12} />
+            Manage
+          </button>
+        </div>
+      </div>
+
+      {/* Status Card */}
+      <div className={`status-card ${isConnected ? 'connected' : ''}`}>
+        <div className="status-row">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="status-title">
+              {state.active.mode === 'direct' && 'Direct Connection'}
+              {state.active.mode === 'proxy' &&
+                (activeProxy
+                  ? `${countryCodeToFlag(activeProxy.countryCode)} ${activeProxy.name}`
+                  : 'Proxy Connected')}
+              {state.active.mode === 'auto-switch' && 'Auto-Switch Mode'}
+              {state.active.mode === 'pac' && `PAC: ${activePac?.name ?? 'Custom'}`}
+            </div>
+            <div className="status-sub">
+              {state.active.mode === 'proxy' && activeProxy
+                ? `${activeProxy.protocol.toUpperCase()} · ${activeProxy.host}:${activeProxy.port}`
+                : state.active.mode === 'auto-switch'
+                  ? `${state.autoSwitchRules.filter((r) => r.enabled).length} active rules · Incognito-safe`
+                  : 'Traffic goes directly without proxy'}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              className="btn btn-sm"
+              onClick={handleCheckIp}
+              disabled={checkingIp}
+              title="Check egress IP & latency"
+            >
+              <Globe size={12} className={checkingIp ? 'spin' : ''} />
+              IP
+            </button>
+            {isConnected && (
+              <button className="btn btn-sm btn-danger" onClick={setDirect} title="Disconnect">
+                <Power size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {ipInfo && (
+          <div className="status-sub" style={{ marginTop: 6, color: ipInfo.ok ? '#6ee7b7' : '#fca5a5' }}>
+            {ipInfo.ok
+              ? `${countryCodeToFlag(ipInfo.countryCode)} ${ipInfo.ip}${ipInfo.country ? ` · ${ipInfo.country}` : ''}${ipInfo.latencyMs ? ` (${ipInfo.latencyMs}ms)` : ''}`
+              : `IP check failed: ${ipInfo.error}`}
+          </div>
+        )}
+      </div>
+
+      {/* Proxy-Cheap Account Bar */}
+      {pcProvider && (
+        <div className="quick-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <span className={`pill ${pcProvider.authenticated ? 'pill-green' : 'pill-amber'}`}>
+              {pcProvider.authenticated ? 'Proxy-Cheap' : 'Not Logged In'}
+            </span>
+            <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {pcProvider.authenticated
+                ? `${pcProvider.proxyCount ?? 0} active`
+                : 'Log in to auto-populate'}
+            </span>
+          </div>
+          {!pcProvider.authenticated ? (
+            <button className="btn btn-sm btn-primary" onClick={openProxyCheapLogin}>
+              Login <ExternalLink size={11} />
+            </button>
+          ) : (
+            <button className="btn btn-ghost btn-sm" onClick={openProxyCheapLogin} title="Open Proxy-Cheap Dashboard">
+              Dashboard <ExternalLink size={11} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Current Tab Quick Bypass */}
+      {currentHost && (
+        <div className="quick-bar">
+          <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Site: <strong style={{ color: 'var(--text)' }}>{currentHost}</strong>
+          </span>
+          <button className="btn btn-sm" onClick={toggleBypassCurrentHost}>
+            {isHostBypassed ? 'Un-bypass' : 'Bypass site'}
+          </button>
+        </div>
+      )}
+
+      {notice && (
+        <div className="quick-bar" style={{ borderColor: 'var(--accent)', color: '#6ee7b7' }}>
+          {notice}
+        </div>
+      )}
+
+      {/* Search + Auto-Switch shortcut */}
+      <div className="search-box">
+        <input
+          className="input"
+          placeholder="Search proxies by name, IP, country…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <button
+          className={`btn btn-sm ${state.active.mode === 'auto-switch' ? 'btn-primary' : ''}`}
+          onClick={enableAutoSwitch}
+          title="Enable Auto-Switch Rules"
+        >
+          <Sliders size={12} />
+          Auto
+        </button>
+      </div>
+
+      {/* Filter tabs */}
+      <div className="tabs-bar">
+        {(
+          [
+            ['all', `All (${state.proxies.length})`],
+            ['favorites', '★ Favs'],
+            ['proxy-cheap', 'Proxy-Cheap'],
+            ['manual', 'Custom'],
+            ['pac', `PAC (${state.pacScripts.length})`],
+          ] as Array<[FilterTab, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            className={`tab-chip ${tab === key ? 'active' : ''}`}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Proxy / PAC List */}
+      <div className="proxy-list">
+        {tab === 'pac' ? (
+          state.pacScripts.length === 0 ? (
+            <div className="empty-state">
+              No PAC scripts yet. Click <strong>Manage</strong> to add one.
+            </div>
+          ) : (
+            state.pacScripts.map((pac) => {
+              const isAct = state.active.mode === 'pac' && state.active.pacId === pac.id;
+              return (
+                <div
+                  key={pac.id}
+                  className={`proxy-item ${isAct ? 'active' : ''}`}
+                  onClick={() => void activatePac(pac.id)}
+                >
+                  <div className="proxy-main">
+                    <div className="proxy-name">📜 {pac.name}</div>
+                    <div className="proxy-meta">{pac.mode === 'url' ? pac.url : 'Inline PAC script'}</div>
+                  </div>
+                  <span className="pill pill-blue">{pac.mode}</span>
+                </div>
+              );
+            })
+          )
+        ) : filteredProxies.length === 0 ? (
+          <div className="empty-state">
+            No proxies found. Log in to Proxy-Cheap or click <strong>Manage</strong> to add custom proxies.
+          </div>
+        ) : (
+          filteredProxies.map((p) => {
+            const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
+            return (
+              <div
+                key={p.id}
+                className={`proxy-item ${isAct ? 'active' : ''}`}
+                onClick={() => void connectProxy(p)}
+              >
+                <div className="proxy-main">
+                  <div className="proxy-name">
+                    <span>{countryCodeToFlag(p.countryCode)}</span>
+                    <span>{p.name}</span>
+                  </div>
+                  <div className="proxy-meta">
+                    {p.protocol.toUpperCase()} · {p.host}:{p.port}
+                    {p.username ? ' · Auth' : ''}
+                    {p.proxyType ? ` · ${p.proxyType}` : ''}
+                  </div>
+                </div>
+                <button
+                  className="btn-ghost"
+                  onClick={(e) => void toggleFavorite(e, p.id)}
+                  title="Toggle favorite"
+                >
+                  <Star
+                    size={14}
+                    fill={p.favorite ? '#f59e0b' : 'none'}
+                    color={p.favorite ? '#f59e0b' : '#64748b'}
+                  />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="popup-footer">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          {state.settings.webrtcProtection ? (
+            <>
+              <Shield size={12} color="#10b981" /> WebRTC Protected
+            </>
+          ) : (
+            <>
+              <ShieldOff size={12} color="#94a3b8" /> WebRTC Default
+            </>
+          )}
+        </span>
+        <span>
+          Incognito:{' '}
+          <strong>
+            {state.settings.incognitoOverride === 'direct'
+              ? 'Direct'
+              : state.settings.proxyScope === 'regular_only'
+                ? 'Skipped'
+                : 'Synced'}
+          </strong>
+        </span>
+      </div>
+    </div>
+  );
+}

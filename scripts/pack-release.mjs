@@ -1,0 +1,95 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const root = path.resolve(import.meta.dirname, '..');
+const distDir = path.join(root, 'dist');
+const releaseDir = path.join(root, 'release');
+const keyPath = process.env.CRX_KEY_PATH || path.join(root, '.crx-key.pem');
+
+fs.mkdirSync(releaseDir, { recursive: true });
+
+// 1. Create kiwi-proxy.zip from dist/
+const zipPath = path.join(releaseDir, 'kiwi-proxy.zip');
+if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+execFileSync('zip', ['-r', '-q', zipPath, '.'], { cwd: distDir });
+
+// 2. Load or generate RSA-2048 private key for CRX3 signing
+let privateKeyPem;
+if (fs.existsSync(keyPath)) {
+  privateKeyPem = fs.readFileSync(keyPath, 'utf8');
+} else {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'der' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  privateKeyPem = privateKey;
+  fs.writeFileSync(keyPath, privateKeyPem, { mode: 0o600 });
+}
+
+const privKeyObj = crypto.createPrivateKey(privateKeyPem);
+const pubKeyDer = crypto.createPublicKey(privKeyObj).export({ type: 'spki', format: 'der' });
+
+// Protobuf varint + length-delimited field helpers (minimal CRX3 encoder)
+function encodeVarint(value) {
+  const bytes = [];
+  let v = value >>> 0;
+  while (v >= 0x80) {
+    bytes.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  bytes.push(v);
+  return Buffer.from(bytes);
+}
+
+function encodeBytesField(fieldNumber, buf) {
+  const tag = encodeVarint((fieldNumber << 3) | 2);
+  const len = encodeVarint(buf.length);
+  return Buffer.concat([tag, len, buf]);
+}
+
+// CRX ID = first 16 bytes of SHA-256(pubKeyDer)
+const crxId = crypto.createHash('sha256').update(pubKeyDer).digest().subarray(0, 16);
+const extId = Array.from(crxId)
+  .map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 0x0f)))
+  .join('');
+
+const signedHeaderData = encodeBytesField(1, crxId);
+const zipBytes = fs.readFileSync(zipPath);
+
+// Signature over: "CRX3 SignedData\x00" + uint32le(signedHeaderData.length) + signedHeaderData + zipBytes
+const signedDataPrefix = Buffer.from('CRX3 SignedData\0', 'ascii');
+const signedHeaderLenBuf = Buffer.alloc(4);
+signedHeaderLenBuf.writeUInt32LE(signedHeaderData.length, 0);
+
+const signer = crypto.createSign('RSA-SHA256');
+signer.update(signedDataPrefix);
+signer.update(signedHeaderLenBuf);
+signer.update(signedHeaderData);
+signer.update(zipBytes);
+const signature = signer.sign(privKeyObj);
+
+// AsymmetricKeyProof { public_key = 1, signature = 2 }
+const proof = Buffer.concat([
+  encodeBytesField(1, pubKeyDer),
+  encodeBytesField(2, signature),
+]);
+
+// CrxFileHeader { sha256_with_rsa = 2, signed_header_data = 10000 }
+const header = Buffer.concat([
+  encodeBytesField(2, proof),
+  encodeBytesField(10000, signedHeaderData),
+]);
+
+const magic = Buffer.from('Cr24', 'ascii');
+const versionBuf = Buffer.alloc(4);
+versionBuf.writeUInt32LE(3, 0);
+const headerLenBuf = Buffer.alloc(4);
+headerLenBuf.writeUInt32LE(header.length, 0);
+
+const crxPath = path.join(releaseDir, 'kiwi-proxy.crx');
+fs.writeFileSync(crxPath, Buffer.concat([magic, versionBuf, headerLenBuf, header, zipBytes]));
+
+console.log(`Packaged:\n  ZIP: ${zipPath} (${zipBytes.length} bytes)\n  CRX3: ${crxPath} (ID: ${extId})`);
