@@ -33,9 +33,16 @@ export function parseProxyLine(
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
     try {
       const u = new URL(trimmed);
-      const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      const proto = normalizeProtocol(u.protocol);
+      const defaultPort =
+        proto === 'socks5' || proto === 'socks4'
+          ? 1080
+          : proto === 'https' || proto === 'quic'
+            ? 443
+            : 80;
+      const port = Number(u.port || defaultPort);
       const host = u.hostname.replace(/^\[|\]$/g, '');
-      if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+      if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
       const displayHost = host.includes(':') ? `[${host}]` : host;
       return {
         id: generateId('proxy'),
@@ -144,7 +151,7 @@ export function parseProxyLine(
   if (parts.length === 2 || parts.length >= 4) {
     const host = parts[0].trim();
     const port = Number(parts[1]);
-    if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+    if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
     const username = parts.length >= 4 ? parts[2] : undefined;
     const password = parts.length >= 4 ? parts.slice(3).join(':') : undefined;
     return {
@@ -171,19 +178,25 @@ export function parseProxyLine(
  * Example: curl --proxy socks5://1.2.3.4:1080 -U user:pass https://example.com
  */
 export function parseCurlCommand(cmd: string): ProxyProfile | null {
-  const proxyFlag = cmd.match(/(?:^|\s)(?:-x|--proxy)(?:\s+|=)(['"]?)([^\s'"]+)\1/);
+  const normalized = cmd.replace(/\\\r?\n/g, ' ');
+  const proxyFlag = normalized.match(
+    /(?:^|\s)(?:-x|--proxy)(?:\s+|=)(?:'([^']+)'|"([^"]+)"|([^\s'"]+))/
+  );
   if (!proxyFlag) return null;
 
-  let rawProxy = proxyFlag[2];
+  let rawProxy = proxyFlag[1] ?? proxyFlag[2] ?? proxyFlag[3] ?? '';
+  if (!rawProxy) return null;
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawProxy)) {
     rawProxy = `http://${rawProxy}`;
   }
   const parsed = parseProxyLine(rawProxy, 'manual');
   if (!parsed) return null;
 
-  const userFlag = cmd.match(/(?:^|\s)(?:-U|--proxy-user)(?:\s+|=)(['"]?)([^\s'"]+)\1/);
+  const userFlag = normalized.match(
+    /(?:^|\s)(?:-U|--proxy-user)(?:\s+|=)(?:'([^']+)'|"([^"]+)"|([^\s'"]+))/
+  );
   if (userFlag) {
-    const cred = userFlag[2];
+    const cred = userFlag[1] ?? userFlag[2] ?? userFlag[3] ?? '';
     const colon = cred.indexOf(':');
     parsed.username = colon >= 0 ? cred.slice(0, colon) : cred;
     parsed.password = colon >= 0 ? cred.slice(colon + 1) : '';
@@ -225,7 +238,7 @@ export function parseBulkProxies(
         const obj = item as Record<string, unknown>;
         const host = String(obj.host ?? obj.ip ?? obj.proxy_address ?? '').trim();
         const port = Number(obj.port ?? obj.httpPort ?? obj.ports);
-        if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) continue;
+        if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
         out.push({
           id: generateId('proxy'),
           name: String(obj.name ?? obj.title ?? obj.label ?? `${host}:${port}`),

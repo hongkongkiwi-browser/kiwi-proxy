@@ -193,7 +193,7 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     expect(pac).toContain('host.startsWith("fe80:")');
     expect(pac).toContain('host === "2001:db8::1"');
     expect(pac).toContain('host.replace(/^\\[|\\]$/g, "").startsWith("2001:db8:")');
-    expect(pac).toContain('host === "localhost"');
+    expect(pac).toContain('bareHost === "localhost"');
     expect(pac).not.toContain('[unterminated');
     // Ensure compiled PAC is syntactically valid JavaScript
     expect(() => new Function(pac)).not.toThrow();
@@ -625,5 +625,111 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
       host: '2001:db8::1',
       port: 1080,
     });
+  });
+
+  it('handles SOCKS default ports, rejects non-integer ports, and parses multiline/quoted cURL', () => {
+    expect(parseProxyLine('socks5://proxy.example.com')).toMatchObject({
+      protocol: 'socks5',
+      host: 'proxy.example.com',
+      port: 1080,
+    });
+    expect(parseProxyLine('socks4://1.2.3.4')).toMatchObject({
+      protocol: 'socks4',
+      host: '1.2.3.4',
+      port: 1080,
+    });
+    expect(parseProxyLine('1.2.3.4:80.5')).toBeNull();
+    expect(parseProxyLine('bad host:8080')).toBeNull();
+
+    const multiline = `curl \\\n  --proxy="http://10.0.0.5:3128" \\\n  -U 'bob:s"e#c' \\\n  https://example.com`;
+    expect(parseCurlCommand(multiline)).toMatchObject({
+      protocol: 'http',
+      host: '10.0.0.5',
+      port: 3128,
+      username: 'bob',
+      password: 's"e#c',
+    });
+  });
+
+  it('handles <local>, leading-dot bypass, case-insensitive wildcard URLs, and IPv6 exact rules', () => {
+    const proxy: ProxyProfile = {
+      id: 'p-1',
+      name: 'US',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const rules = [
+      { id: 'r-wc', enabled: true, matchType: 'wildcard' as const, pattern: '*/API/V1/*', targetId: 'p-1' },
+      { id: 'r-v6', enabled: true, matchType: 'exact' as const, pattern: '[2001:db8::9]', targetId: 'p-1' },
+    ];
+    const bypass = ['<local>', '.corp.internal'];
+    const pac = compileAutoSwitchPac(rules, [proxy], bypass, 'direct');
+
+    // Execute compiled PAC to verify runtime parity with evaluateAutoSwitchUrl
+    const fn = new Function(
+      'isPlainHostName',
+      'dnsDomainIs',
+      'shExpMatch',
+      'isInNet',
+      `${pac}\nreturn FindProxyForURL;`
+    )(
+      (h: string) => !h.includes('.'),
+      (h: string, d: string) => h.endsWith(d),
+      (str: string, pat: string) =>
+        new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`).test(str),
+      () => false
+    ) as (url: string, host: string) => string;
+
+    // Leading-dot bypass matches both bare domain and subdomain
+    expect(fn('https://corp.internal/x', 'corp.internal')).toBe('DIRECT');
+    expect(fn('https://app.corp.internal/x', 'app.corp.internal')).toBe('DIRECT');
+    expect(evaluateAutoSwitchUrl('https://corp.internal/x', rules, [proxy], bypass)?.matchedBy).toBe('bypass');
+    expect(evaluateAutoSwitchUrl('https://app.corp.internal/x', rules, [proxy], bypass)?.matchedBy).toBe('bypass');
+
+    // Case-insensitive wildcard URL match
+    expect(fn('https://example.com/api/v1/users', 'example.com')).toBe('PROXY 1.2.3.4:8080');
+    expect(evaluateAutoSwitchUrl('https://example.com/api/v1/users', rules, [proxy], bypass)?.matchedBy).toBe('rule');
+
+    // IPv6 exact match works whether host is bracketed or bare
+    expect(fn('http://[2001:db8::9]/', '[2001:db8::9]')).toBe('PROXY 1.2.3.4:8080');
+    expect(fn('http://[2001:db8::9]/', '2001:db8::9')).toBe('PROXY 1.2.3.4:8080');
+    expect(evaluateAutoSwitchUrl('http://[2001:db8::9]/', rules, [proxy], bypass)?.matchedBy).toBe('rule');
+  });
+
+  it('deduplicates IDs in backup import, sanitizes lastActive fallback, and deduplicates legacy re-imports', () => {
+    const backup = JSON.stringify({
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      proxies: [],
+      pacScripts: [
+        { id: 'dup-pac', name: 'A', mode: 'inline', code: 'function FindProxyForURL(){return "DIRECT";}' },
+        { id: 'dup-pac', name: 'B', mode: 'inline', code: 'function FindProxyForURL(){return "DIRECT";}' },
+      ],
+      autoSwitchRules: [
+        { id: 'dup-rule', enabled: true, matchType: 'domain', pattern: 'a.com', targetId: 'direct' },
+        { id: 'dup-rule', enabled: true, matchType: 'domain', pattern: 'b.com', targetId: 'direct' },
+      ],
+    });
+    const currentWithLastActive = {
+      ...DEFAULT_STATE,
+      lastActive: { mode: 'auto-switch' as const, autoSwitchFallbackId: 'deleted-proxy-id' },
+    };
+    const restored = parseBackupJson(backup, currentWithLastActive);
+    expect(new Set(restored.pacScripts.map((p) => p.id)).size).toBe(2);
+    expect(new Set(restored.autoSwitchRules.map((r) => r.id)).size).toBe(2);
+    expect(restored.lastActive?.autoSwitchFallbackId).toBe('direct');
+
+    // Legacy Proxy-Cheap backup re-import deduplicates identical proxies
+    const legacy = JSON.stringify({
+      manualProxies: [{ host: '8.8.4.4', port: 8080, protocol: 'http', title: 'Legacy' }],
+    });
+    const first = parseBackupJson(legacy, DEFAULT_STATE);
+    const second = parseBackupJson(legacy, first);
+    expect(first.proxies).toHaveLength(1);
+    expect(second.proxies).toHaveLength(1);
   });
 });

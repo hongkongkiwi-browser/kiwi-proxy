@@ -197,6 +197,8 @@ export function Options(): React.ReactElement {
       id: undefined,
       externalId: undefined,
       providerId: undefined,
+      expiresAt: undefined,
+      whitelistedIps: undefined,
       source: 'manual',
       name: `${proxy.name} (Copy)`,
     });
@@ -231,7 +233,8 @@ export function Options(): React.ReactElement {
 
   // --- Proxy Actions ---
   const saveProxy = async () => {
-    if (!editingProxy?.host?.trim() || !editingProxy?.port) {
+    const cleanHost = editingProxy?.host?.trim().replace(/^\[|\]$/g, '');
+    if (!cleanHost || !editingProxy?.port) {
       notify('Host and port are required');
       return;
     }
@@ -241,15 +244,19 @@ export function Options(): React.ReactElement {
       return;
     }
     const now = new Date().toISOString();
+    const displayHost = cleanHost.includes(':') ? `[${cleanHost}]` : cleanHost;
     const profile: ProxyProfile = {
       id: editingProxy.id || generateId('proxy'),
-      name: editingProxy.name?.trim() || `${editingProxy.host.trim()}:${portNum}`,
+      name: editingProxy.name?.trim() || `${displayHost}:${portNum}`,
       protocol: (editingProxy.protocol as ProxyProtocol) || 'http',
-      host: editingProxy.host.trim(),
+      host: cleanHost,
       port: portNum,
       username: editingProxy.username?.trim() || undefined,
       password: editingProxy.password || undefined,
       countryCode: editingProxy.countryCode?.trim().toUpperCase() || undefined,
+      proxyType: editingProxy.proxyType,
+      whitelistedIps: editingProxy.whitelistedIps,
+      expiresAt: editingProxy.expiresAt,
       color: editingProxy.color || PROFILE_COLORS[0],
       note: editingProxy.note?.trim() || undefined,
       source: editingProxy.source || 'manual',
@@ -260,10 +267,12 @@ export function Options(): React.ReactElement {
       updatedAt: now,
     };
     const r = await sendRuntimeMessage({ type: 'SAVE_PROXY', proxy: profile });
-    if (r.state) {
+    if (r.ok && r.state) {
       setState(r.state);
       setEditingProxy(null);
       notify(`Saved proxy ${profile.name}`);
+    } else if (r.error) {
+      notify(r.error);
     }
   };
 

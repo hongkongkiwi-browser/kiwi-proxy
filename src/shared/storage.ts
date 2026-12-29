@@ -128,17 +128,21 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       }
     }
     const validMatchTypes = new Set(['wildcard', 'domain', 'exact', 'regex']);
-    const mergedProviders =
+    const seenProvIds = new Set<string>();
+    const rawProviders =
       Array.isArray(payload.providers) && payload.providers.length > 0
         ? payload.providers
             .filter(
               (p) =>
                 p &&
                 typeof p.id === 'string' &&
+                p.id.trim().length > 0 &&
+                !seenProvIds.has(p.id) &&
                 typeof p.name === 'string' &&
                 (p.type === 'proxy-cheap' || p.type === 'subscription')
             )
             .map((p) => {
+              seenProvIds.add(p.id);
               const existing = current.providers.find((e) => e.id === p.id);
               return {
                 ...p,
@@ -147,41 +151,56 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
                 token: existing?.token,
               };
             })
-        : current.providers;
+        : [];
+    const mergedProviders = rawProviders.length > 0 ? rawProviders : current.providers;
 
     const nextProxies = [...providerProxies, ...importedManual];
+    const seenPacIds = new Set<string>();
     const nextPacScripts = Array.isArray(payload.pacScripts)
       ? payload.pacScripts
           .filter(
             (p) =>
               p &&
               typeof p.id === 'string' &&
+              p.id.trim().length > 0 &&
               typeof p.name === 'string' &&
               (p.mode === 'inline' || p.mode === 'url')
           )
-          .map((p) => ({
-            ...p,
-            code: typeof p.code === 'string' ? p.code : '',
-            url: typeof p.url === 'string' ? p.url : undefined,
-            updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : now,
-          }))
+          .map((p) => {
+            const id = seenPacIds.has(p.id) ? generateId('pac') : p.id;
+            seenPacIds.add(id);
+            return {
+              ...p,
+              id,
+              code: typeof p.code === 'string' ? p.code : '',
+              url: typeof p.url === 'string' ? p.url : undefined,
+              updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : now,
+            };
+          })
       : current.pacScripts;
+    const seenRuleIds = new Set<string>();
     const nextRules = Array.isArray(payload.autoSwitchRules)
       ? payload.autoSwitchRules
           .filter(
             (r) =>
               r &&
               typeof r.id === 'string' &&
+              r.id.trim().length > 0 &&
               typeof r.pattern === 'string' &&
               r.pattern.trim().length > 0 &&
               validMatchTypes.has(r.matchType) &&
               typeof r.targetId === 'string'
           )
-          .map((r) => ({
-            ...r,
-            enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
-            pattern: r.pattern.trim(),
-          }))
+          .map((r) => {
+            const id = seenRuleIds.has(r.id) ? generateId('rule') : r.id;
+            seenRuleIds.add(id);
+            return {
+              ...r,
+              id,
+              enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+              pattern: r.pattern.trim(),
+            };
+          })
       : current.autoSwitchRules;
     const proxyIds = new Set(nextProxies.map((p) => p.id));
     const pacIds = new Set(nextPacScripts.map((p) => p.id));
@@ -246,6 +265,12 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
           (!nextLastActive.pacId || !pacIds.has(nextLastActive.pacId))))
     ) {
       nextLastActive = undefined;
+    } else if (
+      nextLastActive?.autoSwitchFallbackId &&
+      nextLastActive.autoSwitchFallbackId !== 'direct' &&
+      !proxyIds.has(nextLastActive.autoSwitchFallbackId)
+    ) {
+      nextLastActive = { ...nextLastActive, autoSwitchFallbackId: 'direct' };
     }
 
     return {
@@ -264,24 +289,33 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
   const importedProxies: ProxyProfile[] = [];
   const rawList = (parsed.manualProxies ?? parsed.proxies) as unknown;
   if (Array.isArray(rawList)) {
+    const existingKeys = new Set(
+      current.proxies.map(
+        (p) => `${p.protocol}:${p.host.toLowerCase()}:${p.port}:${p.username ?? ''}`
+      )
+    );
     for (const item of rawList) {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
-      const host = String(obj.host ?? '').trim();
+      const host = String(obj.host ?? obj.ip ?? '').trim();
       const port = Number(obj.port);
-      if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) continue;
+      if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
       const protoRaw = String(obj.protocol ?? 'http').toLowerCase();
       const protocol =
         protoRaw === 'https' || protoRaw === 'socks4' || protoRaw === 'socks5' || protoRaw === 'quic'
           ? protoRaw
           : 'http';
+      const username = obj.username ? String(obj.username) : undefined;
+      const dedupeKey = `${protocol}:${host.toLowerCase()}:${port}:${username ?? ''}`;
+      if (existingKeys.has(dedupeKey)) continue;
+      existingKeys.add(dedupeKey);
       importedProxies.push({
         id: generateId('proxy'),
         name: String(obj.title ?? obj.name ?? `${host}:${port}`),
         protocol,
         host,
         port,
-        username: obj.username ? String(obj.username) : undefined,
+        username,
         password: obj.password ? String(obj.password) : undefined,
         countryCode: obj.countryCode ? String(obj.countryCode).toUpperCase() : undefined,
         source: 'manual',

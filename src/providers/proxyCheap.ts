@@ -48,11 +48,12 @@ export function mapProxyCheapItem(
 
   const username = item.authentication?.username || undefined;
   const password = item.authentication?.password || undefined;
-  const hasAuth = Boolean(username && password);
   const whitelistedIps = Array.isArray(item.authentication?.whitelistedIps)
     ? item.authentication.whitelistedIps.filter(Boolean)
     : undefined;
 
+  // Prefer HTTP/HTTPS ports since Chromium webRequest.onAuthRequired does not support SOCKS5 auth;
+  // fall back to SOCKS5 when only socks5Port is provided.
   let protocol: ProxyProtocol;
   let port: number;
 
@@ -62,19 +63,14 @@ export function mapProxyCheapItem(
   } else if (conn.httpsPort) {
     protocol = 'https';
     port = Number(conn.httpsPort);
-  } else if (conn.socks5Port && !hasAuth) {
-    // Chromium webRequest.onAuthRequired does not support SOCKS5 auth; only use SOCKS5 when whitelisted/unauthenticated
-    protocol = 'socks5';
-    port = Number(conn.socks5Port);
   } else if (conn.socks5Port) {
-    // Fallback if only socks5Port is provided
     protocol = 'socks5';
     port = Number(conn.socks5Port);
   } else {
     return null;
   }
 
-  if (!Number.isFinite(port) || port <= 0) return null;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
 
   const countryCode = item.location?.countryCode?.toUpperCase() || undefined;
   const labelParts: string[] = [];

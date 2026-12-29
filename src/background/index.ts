@@ -23,11 +23,14 @@ function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
 async function getState(): Promise<AppState> {
   if (cachedState) return cachedState;
   if (!statePromise) {
-    statePromise = loadState().then((s) => {
-      cachedState = s;
-      statePromise = null;
-      return s;
-    });
+    statePromise = loadState()
+      .then((s) => {
+        cachedState = s;
+        return s;
+      })
+      .finally(() => {
+        statePromise = null;
+      });
   }
   return statePromise;
 }
@@ -313,14 +316,21 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_PROXY': {
-            const exists = state.proxies.some((p) => p.id === msg.proxy.id);
+            const cleanHost = msg.proxy.host?.trim();
+            const portNum = Number(msg.proxy.port);
+            if (!cleanHost || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+              sendResponse({ ok: false, state, error: 'Invalid proxy host or port' });
+              return;
+            }
+            const sanitizedProxy = { ...msg.proxy, host: cleanHost, port: portNum };
+            const exists = state.proxies.some((p) => p.id === sanitizedProxy.id);
             const proxies = exists
-              ? state.proxies.map((p) => (p.id === msg.proxy.id ? msg.proxy : p))
-              : [...state.proxies, msg.proxy];
+              ? state.proxies.map((p) => (p.id === sanitizedProxy.id ? sanitizedProxy : p))
+              : [...state.proxies, sanitizedProxy];
             const shouldReapply =
               state.active.mode === 'auto-switch' ||
-              (state.active.mode === 'proxy' && state.active.proxyId === msg.proxy.id) ||
-              state.settings.incognitoOverride === msg.proxy.id;
+              (state.active.mode === 'proxy' && state.active.proxyId === sanitizedProxy.id) ||
+              state.settings.incognitoOverride === sanitizedProxy.id;
             const next = await commitState({ ...state, proxies }, shouldReapply);
             sendResponse({ ok: true, state: next });
             return;
@@ -449,7 +459,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
 
           case 'ADD_BYPASS_HOST': {
             const clean = msg.host.trim();
-            if (!clean || state.settings.bypassList.includes(clean)) {
+            if (
+              !clean ||
+              state.settings.bypassList.some((h) => h.toLowerCase() === clean.toLowerCase())
+            ) {
               sendResponse({ ok: true, state });
               return;
             }
@@ -468,12 +481,13 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'REMOVE_BYPASS_HOST': {
+            const target = msg.host.trim().toLowerCase();
             const next = await commitState(
               {
                 ...state,
                 settings: {
                   ...state.settings,
-                  bypassList: state.settings.bypassList.filter((h) => h !== msg.host),
+                  bypassList: state.settings.bypassList.filter((h) => h.toLowerCase() !== target),
                 },
               },
               true

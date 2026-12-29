@@ -92,7 +92,8 @@ export function Popup(): React.ReactElement {
 
   const isHostBypassed = useMemo(() => {
     if (!state || !currentHost) return false;
-    return state.settings.bypassList.includes(currentHost);
+    const lower = currentHost.toLowerCase();
+    return state.settings.bypassList.some((h) => h.toLowerCase() === lower);
   }, [state, currentHost]);
 
   const filteredProxies = useMemo(() => {

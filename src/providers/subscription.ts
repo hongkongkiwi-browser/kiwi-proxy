@@ -58,7 +58,7 @@ export const subscriptionProvider: ProxyProviderAdapter = {
       }
       if (!resp.ok) {
         return {
-          authenticated: true,
+          authenticated: account.authenticated ?? true,
           proxies: [],
           error: `HTTP ${resp.status} fetching subscription`,
         };
@@ -72,7 +72,7 @@ export const subscriptionProvider: ProxyProviderAdapter = {
       };
     } catch (err) {
       return {
-        authenticated: false,
+        authenticated: account.authenticated ?? false,
         proxies: [],
         error: err instanceof Error ? err.message : String(err),
       };
