@@ -7,6 +7,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCode2,
   ListFilter,
   Plus,
@@ -15,6 +17,7 @@ import {
   Settings,
   Shield,
   Sliders,
+  Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -23,6 +26,7 @@ import {
   countryCodeToFlag,
   DEFAULT_BYPASS_LIST,
   formatExpiryBadge,
+  formatProxyCurl,
   formatProxyUrl,
   generateId,
   PROFILE_COLORS,
@@ -53,6 +57,7 @@ export function Options(): React.ReactElement {
 
   // Proxy form state
   const [editingProxy, setEditingProxy] = useState<Partial<ProxyProfile> | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [curlInput, setCurlInput] = useState('');
   const [bulkInput, setBulkInput] = useState('');
   const [proxySearch, setProxySearch] = useState('');
@@ -81,6 +86,8 @@ export function Options(): React.ReactElement {
 
   // Bypass textarea state
   const [bypassText, setBypassText] = useState('');
+  const [bypassDirty, setBypassDirty] = useState(false);
+  const bypassDirtyRef = useRef(false);
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
   const [controlStatus, setControlStatus] = useState<ProxyControlStatus | null>(null);
   const [providerDrafts, setProviderDrafts] = useState<
@@ -98,6 +105,8 @@ export function Options(): React.ReactElement {
       if (r.state) {
         setState(r.state);
         setBypassText(r.state.settings.bypassList.join('\n'));
+        setBypassDirty(false);
+        bypassDirtyRef.current = false;
       }
       if (r.controlStatus) setControlStatus(r.controlStatus);
     });
@@ -113,7 +122,9 @@ export function Options(): React.ReactElement {
       if (areaName === 'local' && changes[STORAGE_KEY]?.newValue) {
         const nextState = changes[STORAGE_KEY].newValue as AppState;
         setState(nextState);
-        setBypassText(nextState.settings.bypassList.join('\n'));
+        if (!bypassDirtyRef.current) {
+          setBypassText(nextState.settings.bypassList.join('\n'));
+        }
       }
     };
     chrome.storage.onChanged.addListener(handleStorageChange);
@@ -141,6 +152,29 @@ export function Options(): React.ReactElement {
     } catch {
       notify('Clipboard copy failed');
     }
+  };
+
+  const copyProxyCurl = async (proxy: ProxyProfile) => {
+    try {
+      await navigator.clipboard.writeText(formatProxyCurl(proxy));
+      notify(`Copied cURL command for ${proxy.name}`);
+    } catch {
+      notify('Clipboard copy failed');
+    }
+  };
+
+  const downloadCompiledPac = () => {
+    if (!compiledAutoSwitchPac) return;
+    const blob = new Blob([compiledAutoSwitchPac], {
+      type: 'application/x-ns-proxy-autoconfig',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kiwi-proxy-autoswitch.pac';
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Downloaded compiled Auto-Switch PAC');
   };
 
   const copyFilteredProxies = async () => {
@@ -257,7 +291,13 @@ export function Options(): React.ReactElement {
     if (r.state) {
       setState(r.state);
       setBulkInput('');
-      notify(`Imported ${list.length} proxies`);
+      const imported = r.importedCount ?? list.length;
+      const skipped = r.skippedDuplicates ?? 0;
+      notify(
+        skipped > 0
+          ? `Imported ${imported} proxy(ies) (${skipped} duplicate${skipped === 1 ? '' : 's'} skipped)`
+          : `Imported ${imported} proxy(ies)`
+      );
     }
   };
 
@@ -402,6 +442,9 @@ export function Options(): React.ReactElement {
     } else if (!pacCode.trim()) {
       notify('PAC script source code is required');
       return;
+    } else if (!/\bfunction\s+FindProxyForURL\s*\(/.test(pacCode)) {
+      notify('Inline PAC script must define function FindProxyForURL(url, host)');
+      return;
     }
     const pac: PacScript = {
       id: editingPacId || generateId('pac'),
@@ -436,6 +479,9 @@ export function Options(): React.ReactElement {
     const r = await sendRuntimeMessage({ type: 'SAVE_SETTINGS', settings: { bypassList: list } });
     if (r.state) {
       setState(r.state);
+      setBypassText(r.state.settings.bypassList.join('\n'));
+      setBypassDirty(false);
+      bypassDirtyRef.current = false;
       notify(`Saved ${list.length} bypass entries`);
     }
   };
@@ -448,6 +494,8 @@ export function Options(): React.ReactElement {
     });
     if (r.state) {
       setState(r.state);
+      setBypassDirty(false);
+      bypassDirtyRef.current = false;
       notify('Reset bypass list to defaults');
     }
   };
@@ -477,6 +525,8 @@ export function Options(): React.ReactElement {
       if (r.ok && r.state) {
         setState(r.state);
         setBypassText(r.state.settings.bypassList.join('\n'));
+        setBypassDirty(false);
+        bypassDirtyRef.current = false;
         notify('Backup restored successfully');
       } else {
         notify(r.error || 'Invalid backup file');
@@ -624,14 +674,24 @@ export function Options(): React.ReactElement {
                   </div>
                   <div className="field">
                     <label>Password (optional)</label>
-                    <input
-                      className="input"
-                      type="password"
-                      value={editingProxy.password ?? ''}
-                      onChange={(e) =>
-                        setEditingProxy({ ...editingProxy, password: e.target.value })
-                      }
-                    />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        className="input"
+                        type={showPassword ? 'text' : 'password'}
+                        value={editingProxy.password ?? ''}
+                        onChange={(e) =>
+                          setEditingProxy({ ...editingProxy, password: e.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title={showPassword ? 'Hide password' : 'Show password'}
+                        onClick={() => setShowPassword((v) => !v)}
+                      >
+                        {showPassword ? <EyeOff size={13} /> : <Eye size={13} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
                 {(editingProxy.protocol === 'socks5' || editingProxy.protocol === 'socks4') &&
@@ -649,14 +709,34 @@ export function Options(): React.ReactElement {
                       IP-whitelisted SOCKS5 instead.
                     </div>
                   )}
-                <div className="field">
-                  <label>Note (optional)</label>
-                  <input
-                    className="input"
-                    placeholder="e.g. Residential US East, Work VPN"
-                    value={editingProxy.note ?? ''}
-                    onChange={(e) => setEditingProxy({ ...editingProxy, note: e.target.value })}
-                  />
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Note (optional)</label>
+                    <input
+                      className="input"
+                      placeholder="e.g. Residential US East, Work VPN"
+                      value={editingProxy.note ?? ''}
+                      onChange={(e) => setEditingProxy({ ...editingProxy, note: e.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Badge Color</label>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4 }}>
+                      {PROFILE_COLORS.map((c) => {
+                        const selected = (editingProxy.color || PROFILE_COLORS[0]) === c;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            className={`color-swatch ${selected ? 'selected' : ''}`}
+                            style={{ backgroundColor: c }}
+                            title={c}
+                            onClick={() => setEditingProxy({ ...editingProxy, color: c })}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
                 <button className="btn btn-primary" onClick={() => void saveProxy()}>
                   Save Proxy
@@ -703,9 +783,18 @@ export function Options(): React.ReactElement {
                     {filteredProxies.map((p) => {
                       const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
                       const expiry = formatExpiryBadge(p.expiresAt);
+                      const hasSocksAuth =
+                        (p.protocol === 'socks5' || p.protocol === 'socks4') &&
+                        Boolean(p.username);
                       return (
                         <tr key={p.id}>
                           <td>
+                            {p.color && (
+                              <span
+                                className="color-dot"
+                                style={{ backgroundColor: p.color, marginRight: 6 }}
+                              />
+                            )}
                             <strong>
                               {countryCodeToFlag(p.countryCode)} {p.name}
                             </strong>
@@ -729,7 +818,18 @@ export function Options(): React.ReactElement {
                               {p.protocol}://{p.host}:{p.port}
                             </code>
                           </td>
-                          <td>{p.username ? 'User/Pass' : 'None / IP'}</td>
+                          <td>
+                            {p.username ? 'User/Pass' : 'None / IP'}
+                            {hasSocksAuth && (
+                              <span
+                                className="pill pill-amber"
+                                style={{ marginLeft: 6 }}
+                                title="Chromium does not support username/password auth for SOCKS proxies"
+                              >
+                                SOCKS N/A
+                              </span>
+                            )}
+                          </td>
                           <td>
                             <span
                               className={`pill ${p.source === 'proxy-cheap' ? 'pill-green' : 'pill-blue'}`}
@@ -754,7 +854,17 @@ export function Options(): React.ReactElement {
                               </button>
                               <button
                                 className="btn btn-sm"
-                                onClick={() => setEditingProxy(p)}
+                                title="Copy as cURL command"
+                                onClick={() => void copyProxyCurl(p)}
+                              >
+                                <Terminal size={12} />
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setShowPassword(false);
+                                  setEditingProxy(p);
+                                }}
                               >
                                 Edit
                               </button>
@@ -1024,6 +1134,13 @@ export function Options(): React.ReactElement {
                   {showPacPreview ? 'Hide' : 'Preview'} Generated PAC
                 </button>
                 <button
+                  className="btn"
+                  onClick={downloadCompiledPac}
+                  title="Download compiled Auto-Switch PAC file"
+                >
+                  <Download size={14} /> .pac
+                </button>
+                <button
                   className="btn btn-primary"
                   onClick={async () => {
                     const r = await sendRuntimeMessage({
@@ -1153,9 +1270,33 @@ export function Options(): React.ReactElement {
                             <code>{rule.pattern}</code>
                           </td>
                           <td>
-                            {rule.targetId === 'direct'
-                              ? 'DIRECT'
-                              : targetProxy?.name ?? 'Missing proxy'}
+                            <select
+                              className="select"
+                              style={{ padding: '4px 8px', fontSize: 12 }}
+                              value={
+                                rule.targetId === 'direct' || targetProxy
+                                  ? rule.targetId
+                                  : '__missing__'
+                              }
+                              onChange={(e) => {
+                                if (e.target.value === '__missing__') return;
+                                void updateRules(
+                                  state.autoSwitchRules.map((r) =>
+                                    r.id === rule.id ? { ...r, targetId: e.target.value } : r
+                                  )
+                                );
+                              }}
+                            >
+                              <option value="direct">DIRECT</option>
+                              {!targetProxy && rule.targetId !== 'direct' && (
+                                <option value="__missing__">Missing proxy</option>
+                              )}
+                              {state.proxies.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.host}:{p.port})
+                                </option>
+                              ))}
+                            </select>
                           </td>
                           <td>
                             <div className="row-actions">
@@ -1405,7 +1546,8 @@ export function Options(): React.ReactElement {
                   Domains, wildcards, and CIDR ranges that always connect directly (one per line).
                 </p>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                {bypassDirty && <span className="pill pill-amber">Unsaved changes</span>}
                 <button className="btn" onClick={() => void resetBypass()}>
                   Reset Defaults
                 </button>
@@ -1419,7 +1561,11 @@ export function Options(): React.ReactElement {
                 className="textarea"
                 rows={16}
                 value={bypassText}
-                onChange={(e) => setBypassText(e.target.value)}
+                onChange={(e) => {
+                  setBypassText(e.target.value);
+                  setBypassDirty(true);
+                  bypassDirtyRef.current = true;
+                }}
               />
             </div>
           </>

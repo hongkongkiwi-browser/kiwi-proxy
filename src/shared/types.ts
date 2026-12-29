@@ -142,6 +142,7 @@ export type RuntimeMessage =
   | { type: 'GET_STATE' }
   | { type: 'SET_ACTIVE'; active: ActiveConnection }
   | { type: 'TOGGLE_LAST_ACTIVE' }
+  | { type: 'ROTATE_PROXY'; candidateIds?: string[] }
   | { type: 'SAVE_PROXY'; proxy: ProxyProfile }
   | { type: 'DELETE_PROXY'; id: string }
   | { type: 'TOGGLE_FAVORITE'; id: string }

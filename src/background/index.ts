@@ -50,17 +50,28 @@ async function scheduleSyncAlarm(state: AppState): Promise<void> {
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: minMinutes });
 }
 
-async function syncAllProviders(): Promise<SyncResult[]> {
+async function syncAllProviders(onlyDue = false): Promise<SyncResult[]> {
   return withStateLock(async () => {
     let state = await getState();
     const results: SyncResult[] = [];
+    const now = Date.now();
     for (const provider of state.providers) {
       if (!provider.enabled) continue;
+      if (onlyDue && provider.lastSyncedAt) {
+        const elapsedMs = now - Date.parse(provider.lastSyncedAt);
+        const intervalMs = Math.max(5, provider.autoSyncMinutes || 15) * 60_000;
+        // Allow 30s clock/alarm jitter so alarms fire reliably on schedule
+        if (Number.isFinite(elapsedMs) && elapsedMs < intervalMs - 30_000) {
+          continue;
+        }
+      }
       const { nextState, result } = await syncSingleProvider(state, provider.id);
       state = nextState;
       results.push(result);
     }
-    await commitState(state, true);
+    if (results.length > 0) {
+      await commitState(state, true);
+    }
     return results;
   });
 }
@@ -120,28 +131,27 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
 registerAuthListener(getState);
 
 // 2. Startup & Install hooks
-chrome.runtime.onInstalled.addListener(() => {
-  void (async () => {
+async function initializeExtension(): Promise<void> {
+  await withStateLock(async () => {
     const state = await getState();
     await applyProxyState(state);
     await scheduleSyncAlarm(state);
-    await syncAllProviders();
-  })();
+  });
+  await syncAllProviders(false);
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void initializeExtension();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void (async () => {
-    const state = await getState();
-    await applyProxyState(state);
-    await scheduleSyncAlarm(state);
-    await syncAllProviders();
-  })();
+  void initializeExtension();
 });
 
-// 3. Periodic auto-sync alarm
+// 3. Periodic auto-sync alarm (only sync providers whose interval has elapsed)
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC_ALARM_NAME) {
-    void syncAllProviders();
+    void syncAllProviders(true);
   }
 });
 
@@ -272,6 +282,36 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             return;
           }
 
+          case 'ROTATE_PROXY': {
+            const pool =
+              Array.isArray(msg.candidateIds) && msg.candidateIds.length > 0
+                ? msg.candidateIds
+                    .map((id) => state.proxies.find((p) => p.id === id))
+                    .filter((p): p is NonNullable<typeof p> => Boolean(p))
+                : state.proxies;
+            if (pool.length === 0) {
+              sendResponse({ ok: false, state, error: 'No proxies available to rotate' });
+              return;
+            }
+            const currentIdx =
+              state.active.mode === 'proxy' && state.active.proxyId
+                ? pool.findIndex((p) => p.id === state.active.proxyId)
+                : -1;
+            const nextProxy = pool[(currentIdx + 1) % pool.length];
+            const nextActive = {
+              ...state.active,
+              mode: 'proxy' as const,
+              proxyId: nextProxy.id,
+              pacId: undefined,
+            };
+            const next = await commitState(
+              { ...state, active: nextActive, lastActive: nextActive },
+              true
+            );
+            sendResponse({ ok: true, state: next });
+            return;
+          }
+
           case 'SAVE_PROXY': {
             const exists = state.proxies.some((p) => p.id === msg.proxy.id);
             const proxies = exists
@@ -321,11 +361,35 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'IMPORT_PROXIES': {
-            const next = await commitState(
-              { ...state, proxies: [...state.proxies, ...msg.proxies] },
-              false
+            const existingKeys = new Set(
+              state.proxies.map(
+                (p) => `${p.protocol}:${p.host.toLowerCase()}:${p.port}:${p.username ?? ''}`
+              )
             );
-            sendResponse({ ok: true, state: next });
+            const uniqueNew = [];
+            let skippedDuplicates = 0;
+            for (const p of msg.proxies) {
+              const key = `${p.protocol}:${p.host.toLowerCase()}:${p.port}:${p.username ?? ''}`;
+              if (existingKeys.has(key)) {
+                skippedDuplicates += 1;
+                continue;
+              }
+              existingKeys.add(key);
+              uniqueNew.push(p);
+            }
+            const next =
+              uniqueNew.length > 0
+                ? await commitState(
+                    { ...state, proxies: [...state.proxies, ...uniqueNew] },
+                    false
+                  )
+                : state;
+            sendResponse({
+              ok: true,
+              state: next,
+              importedCount: uniqueNew.length,
+              skippedDuplicates,
+            });
             return;
           }
 

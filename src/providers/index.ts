@@ -171,12 +171,22 @@ export async function syncSingleProvider(
     nextSettings = { ...nextSettings, incognitoOverride: 'inherit' };
   }
 
+  let nextLastActive = state.lastActive;
+  if (
+    nextLastActive?.mode === 'proxy' &&
+    nextLastActive.proxyId &&
+    merged.removedIds.has(nextLastActive.proxyId)
+  ) {
+    nextLastActive = undefined;
+  }
+
   return {
     nextState: {
       ...state,
       proxies: merged.proxies,
       providers: updatedProviders,
       active: nextActive,
+      lastActive: nextLastActive,
       settings: nextSettings,
     },
     result: {

@@ -127,23 +127,61 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
         importedManual.push(clean);
       }
     }
-    const mergedProviders = Array.isArray(payload.providers) && payload.providers.length > 0
-      ? payload.providers.map((p) => {
-          const existing = current.providers.find((e) => e.id === p.id);
-          return { ...p, token: existing?.token };
-        })
-      : current.providers;
+    const validMatchTypes = new Set(['wildcard', 'domain', 'exact', 'regex']);
+    const mergedProviders =
+      Array.isArray(payload.providers) && payload.providers.length > 0
+        ? payload.providers
+            .filter(
+              (p) =>
+                p &&
+                typeof p.id === 'string' &&
+                typeof p.name === 'string' &&
+                (p.type === 'proxy-cheap' || p.type === 'subscription')
+            )
+            .map((p) => {
+              const existing = current.providers.find((e) => e.id === p.id);
+              return {
+                ...p,
+                enabled: typeof p.enabled === 'boolean' ? p.enabled : true,
+                autoSyncMinutes: Math.max(5, Math.floor(Number(p.autoSyncMinutes)) || 15),
+                token: existing?.token,
+              };
+            })
+        : current.providers;
 
     const nextProxies = [...providerProxies, ...importedManual];
     const nextPacScripts = Array.isArray(payload.pacScripts)
-      ? payload.pacScripts.filter(
-          (p) => p && typeof p.id === 'string' && typeof p.name === 'string'
-        )
+      ? payload.pacScripts
+          .filter(
+            (p) =>
+              p &&
+              typeof p.id === 'string' &&
+              typeof p.name === 'string' &&
+              (p.mode === 'inline' || p.mode === 'url')
+          )
+          .map((p) => ({
+            ...p,
+            code: typeof p.code === 'string' ? p.code : '',
+            url: typeof p.url === 'string' ? p.url : undefined,
+            updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : now,
+          }))
       : current.pacScripts;
     const nextRules = Array.isArray(payload.autoSwitchRules)
-      ? payload.autoSwitchRules.filter(
-          (r) => r && typeof r.id === 'string' && typeof r.pattern === 'string'
-        )
+      ? payload.autoSwitchRules
+          .filter(
+            (r) =>
+              r &&
+              typeof r.id === 'string' &&
+              typeof r.pattern === 'string' &&
+              r.pattern.trim().length > 0 &&
+              validMatchTypes.has(r.matchType) &&
+              typeof r.targetId === 'string'
+          )
+          .map((r) => ({
+            ...r,
+            enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+            pattern: r.pattern.trim(),
+          }))
       : current.autoSwitchRules;
     const proxyIds = new Set(nextProxies.map((p) => p.id));
     const pacIds = new Set(nextPacScripts.map((p) => p.id));
@@ -174,6 +212,18 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
         rawSettings.proxyScope === 'regular_only' || rawSettings.proxyScope === 'regular'
           ? rawSettings.proxyScope
           : current.settings.proxyScope,
+      webrtcProtection:
+        typeof rawSettings.webrtcProtection === 'boolean'
+          ? rawSettings.webrtcProtection
+          : current.settings.webrtcProtection,
+      showBadge:
+        typeof rawSettings.showBadge === 'boolean'
+          ? rawSettings.showBadge
+          : current.settings.showBadge,
+      autoSyncEnabled:
+        typeof rawSettings.autoSyncEnabled === 'boolean'
+          ? rawSettings.autoSyncEnabled
+          : current.settings.autoSyncEnabled,
       bypassList: Array.isArray(rawSettings.bypassList)
         ? rawSettings.bypassList.map((s) => String(s).trim()).filter(Boolean)
         : current.settings.bypassList,

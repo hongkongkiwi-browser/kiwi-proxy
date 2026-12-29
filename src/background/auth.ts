@@ -40,14 +40,15 @@ export function resolveAuthChallenge(
     return {};
   }
 
-  // Loop guard: if we already supplied credentials for this requestId and it challenged again,
-  // cancel instead of infinite-looping.
-  if (pendingAttempts.has(details.requestId)) {
-    return { cancel: true };
-  }
-
   const targetHost = normalizeHost(details.challenger.host);
   const targetPort = Number(details.challenger.port);
+  const attemptKey = `${details.requestId}:${targetHost}:${targetPort}`;
+
+  // Loop guard: if we already supplied credentials for this requestId + challenger and it challenged again,
+  // cancel instead of infinite-looping.
+  if (pendingAttempts.has(attemptKey)) {
+    return { cancel: true };
+  }
 
   // Prefer the currently active proxy if it matches host:port, then any matching proxy with creds
   const candidates = proxies.filter(
@@ -66,7 +67,7 @@ export function resolveAuthChallenge(
     return {};
   }
 
-  pendingAttempts.set(details.requestId, now);
+  pendingAttempts.set(attemptKey, now);
   return {
     authCredentials: {
       username: match.username,
@@ -84,7 +85,12 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
   const pendingAttempts = new Map<string, number>();
 
   const clearRequest = (details: { requestId: string }) => {
-    pendingAttempts.delete(details.requestId);
+    const prefix = `${details.requestId}:`;
+    for (const key of pendingAttempts.keys()) {
+      if (key === details.requestId || key.startsWith(prefix)) {
+        pendingAttempts.delete(key);
+      }
+    }
   };
 
   chrome.webRequest.onAuthRequired.addListener(

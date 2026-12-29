@@ -8,6 +8,8 @@ export interface RuntimeResponse {
   results?: SyncResult[];
   ipResult?: IpCheckResult;
   json?: string;
+  importedCount?: number;
+  skippedDuplicates?: number;
   error?: string;
 }
 

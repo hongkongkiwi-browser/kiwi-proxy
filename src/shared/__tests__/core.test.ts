@@ -3,7 +3,7 @@ import { resolveAuthChallenge } from '../../background/auth';
 import { applyProxyState } from '../../background/proxy';
 import { mergeProviderProxies } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
-import { DEFAULT_STATE, formatExpiryBadge, formatProxyUrl } from '../defaults';
+import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
 import { buildBackupPayload, parseBackupJson } from '../storage';
@@ -478,5 +478,152 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
         port: 1080,
       })
     ).toBe('socks5://[2001:db8::1]:1080');
+  });
+
+  it('does not treat IPv6 literals as plain hostnames in compiled PAC', () => {
+    const proxy: ProxyProfile = {
+      id: 'p-v6',
+      name: 'V6',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const pac = compileAutoSwitchPac([], [proxy], ['localhost'], 'p-v6');
+    expect(pac).toContain('isPlainHostName(host) && host.indexOf(":") === -1');
+    const fn = new Function(
+      'isPlainHostName',
+      'dnsDomainIs',
+      'shExpMatch',
+      'isInNet',
+      `${pac}\nreturn FindProxyForURL("http://[2001:db8::1]/", "2001:db8::1");`
+    );
+    // Simulate Chromium PAC isPlainHostName returning true for hosts without '.'
+    const res = fn(
+      (h: string) => !h.includes('.'),
+      () => false,
+      () => false,
+      () => false
+    );
+    expect(res).toBe('PROXY 1.2.3.4:8080');
+  });
+
+  it('scopes auth retry loop guard per requestId + challenger host:port', () => {
+    const p1: ProxyProfile = {
+      id: 'p1',
+      name: 'Proxy 1',
+      protocol: 'http',
+      host: '10.0.0.1',
+      port: 8080,
+      username: 'u1',
+      password: 'pw1',
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const p2: ProxyProfile = {
+      id: 'p2',
+      name: 'Proxy 2',
+      protocol: 'http',
+      host: '10.0.0.2',
+      port: 8080,
+      username: 'u2',
+      password: 'pw2',
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const pending = new Map<string, number>();
+    const r1 = resolveAuthChallenge(
+      { requestId: 'req-chain', isProxy: true, challenger: { host: '10.0.0.1', port: 8080 } },
+      [p1, p2],
+      'p1',
+      pending
+    );
+    expect(r1).toEqual({ authCredentials: { username: 'u1', password: 'pw1' } });
+    // Same requestId hitting a different proxy challenger should succeed
+    const r2 = resolveAuthChallenge(
+      { requestId: 'req-chain', isProxy: true, challenger: { host: '10.0.0.2', port: 8080 } },
+      [p1, p2],
+      'p1',
+      pending
+    );
+    expect(r2).toEqual({ authCredentials: { username: 'u2', password: 'pw2' } });
+    // Repeating the same requestId + challenger cancels to prevent infinite loop
+    const r3 = resolveAuthChallenge(
+      { requestId: 'req-chain', isProxy: true, challenger: { host: '10.0.0.1', port: 8080 } },
+      [p1, p2],
+      'p1',
+      pending
+    );
+    expect(r3).toEqual({ cancel: true });
+  });
+
+  it('sanitizes malformed PAC scripts, rules, providers, and settings on backup import', () => {
+    const raw = JSON.stringify({
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      proxies: [],
+      providers: [
+        { id: 'sub-1', type: 'subscription', name: 'Sub', enabled: true, autoSyncMinutes: 2 },
+        { id: 'bad-prov', type: 'unknown', name: 'Bad' },
+      ],
+      pacScripts: [
+        { id: 'pac-ok', name: 'Corp', mode: 'inline', code: 'function FindProxyForURL(){return "DIRECT";}' },
+        { id: 'pac-bad', name: 'Bad', mode: 'invalid-mode' },
+      ],
+      autoSwitchRules: [
+        { id: 'r-ok', enabled: true, matchType: 'domain', pattern: 'example.com', targetId: 'direct' },
+        { id: 'r-bad-type', enabled: true, matchType: 'bogus', pattern: 'foo.com', targetId: 'direct' },
+        { id: 'r-empty', enabled: true, matchType: 'domain', pattern: '   ', targetId: 'direct' },
+      ],
+      settings: {
+        webrtcProtection: 'yes',
+        showBadge: 0,
+        autoSyncEnabled: false,
+      },
+    });
+    const parsed = parseBackupJson(raw, DEFAULT_STATE);
+    expect(parsed.providers).toHaveLength(1);
+    expect(parsed.providers[0].autoSyncMinutes).toBe(5); // clamped to minimum 5
+    expect(parsed.pacScripts).toHaveLength(1);
+    expect(parsed.pacScripts[0].id).toBe('pac-ok');
+    expect(parsed.autoSwitchRules).toHaveLength(1);
+    expect(parsed.autoSwitchRules[0].id).toBe('r-ok');
+    expect(parsed.settings.webrtcProtection).toBe(DEFAULT_STATE.settings.webrtcProtection);
+    expect(parsed.settings.showBadge).toBe(DEFAULT_STATE.settings.showBadge);
+    expect(parsed.settings.autoSyncEnabled).toBe(false);
+  });
+
+  it('formats shell-safe cURL commands that round-trip with parseCurlCommand', () => {
+    const cmd1 = formatProxyCurl({
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      username: 'alice',
+      password: 'p$w',
+    });
+    expect(cmd1).toBe('curl -x "http://alice:p%24w@1.2.3.4:8080" https://api.ipify.org');
+    expect(parseCurlCommand(cmd1)).toMatchObject({
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      username: 'alice',
+      password: 'p$w',
+    });
+
+    const cmd2 = formatProxyCurl({
+      protocol: 'socks5',
+      host: '2001:db8::1',
+      port: 1080,
+    });
+    expect(cmd2).toBe('curl -x "socks5://[2001:db8::1]:1080" https://api.ipify.org');
+    expect(parseCurlCommand(cmd2)).toMatchObject({
+      protocol: 'socks5',
+      host: '2001:db8::1',
+      port: 1080,
+    });
   });
 });

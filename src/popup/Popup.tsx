@@ -11,6 +11,7 @@ import {
   Settings,
   Shield,
   ShieldOff,
+  SkipForward,
   Sliders,
   Star,
 } from 'lucide-react';
@@ -227,6 +228,21 @@ export function Popup(): React.ReactElement {
     }
   };
 
+  const rotateProxy = async () => {
+    const pool = filteredProxies.length > 0 ? filteredProxies : state?.proxies ?? [];
+    if (pool.length === 0) return;
+    const r = await sendRuntimeMessage({
+      type: 'ROTATE_PROXY',
+      candidateIds: pool.map((p) => p.id),
+    });
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+      const next = r.state.proxies.find((p) => p.id === r.state?.active.proxyId);
+      if (next) showNotice(`Switched to ${next.name}`);
+    }
+  };
+
   const addQuickRuleForHost = async () => {
     if (!currentHost || !activeProxy) return;
     const alreadyExists = state?.autoSwitchRules.some(
@@ -325,7 +341,7 @@ export function Popup(): React.ReactElement {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 5 }}>
             <button
               className="btn btn-sm"
               onClick={handleCheckIp}
@@ -335,6 +351,15 @@ export function Popup(): React.ReactElement {
               <Globe size={12} className={checkingIp ? 'spin' : ''} />
               IP
             </button>
+            {state.proxies.length > 1 && (
+              <button
+                className="btn btn-sm"
+                onClick={rotateProxy}
+                title="Switch to next proxy in list"
+              >
+                <SkipForward size={12} />
+              </button>
+            )}
             {isConnected ? (
               <button className="btn btn-sm btn-danger" onClick={setDirect} title="Disconnect (Alt+Shift+P)">
                 <Power size={12} />
@@ -356,7 +381,7 @@ export function Popup(): React.ReactElement {
         {ipInfo && (
           <div className="status-sub" style={{ marginTop: 6, color: ipInfo.ok ? '#6ee7b7' : '#fca5a5' }}>
             {ipInfo.ok
-              ? `${countryCodeToFlag(ipInfo.countryCode)} ${ipInfo.ip}${ipInfo.country ? ` · ${ipInfo.country}` : ''}${ipInfo.latencyMs ? ` (${ipInfo.latencyMs}ms)` : ''}`
+              ? `${countryCodeToFlag(ipInfo.countryCode)} ${ipInfo.ip}${ipInfo.country ? ` · ${ipInfo.country}` : ''}${ipInfo.isp ? ` · ${ipInfo.isp}` : ''}${ipInfo.latencyMs ? ` (${ipInfo.latencyMs}ms)` : ''}`
               : `IP check failed: ${ipInfo.error}`}
           </div>
         )}
@@ -441,9 +466,16 @@ export function Popup(): React.ReactElement {
       <div className="search-box">
         <input
           className="input"
-          placeholder="Search proxies by name, IP, country…"
+          placeholder="Search proxies (Enter to connect)…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && tab !== 'pac' && filteredProxies.length > 0) {
+              void connectProxy(filteredProxies[0]);
+            } else if (e.key === 'Escape' && search) {
+              setSearch('');
+            }
+          }}
         />
         <button
           className={`btn btn-sm ${state.active.mode === 'auto-switch' ? 'btn-primary' : ''}`}
@@ -509,6 +541,8 @@ export function Popup(): React.ReactElement {
           filteredProxies.map((p) => {
             const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
             const expiry = formatExpiryBadge(p.expiresAt);
+            const hasSocksAuth =
+              (p.protocol === 'socks5' || p.protocol === 'socks4') && Boolean(p.username);
             return (
               <div
                 key={p.id}
@@ -517,6 +551,12 @@ export function Popup(): React.ReactElement {
               >
                 <div className="proxy-main">
                   <div className="proxy-name">
+                    {p.color && (
+                      <span
+                        className="color-dot"
+                        style={{ backgroundColor: p.color }}
+                      />
+                    )}
                     <span>{countryCodeToFlag(p.countryCode)}</span>
                     <span>{p.name}</span>
                     {expiry && expiry.severity !== 'ok' && (
@@ -525,6 +565,15 @@ export function Popup(): React.ReactElement {
                         style={{ marginLeft: 4 }}
                       >
                         {expiry.label}
+                      </span>
+                    )}
+                    {hasSocksAuth && (
+                      <span
+                        className="pill pill-amber"
+                        style={{ marginLeft: 4 }}
+                        title="Chromium does not support username/password auth for SOCKS proxies"
+                      >
+                        SOCKS Auth
                       </span>
                     )}
                   </div>
