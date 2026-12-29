@@ -25,7 +25,7 @@ function buildPrimaryProxyConfig(state: AppState): {
   badgeColor: string;
   title: string;
 } {
-  const { active, proxies, pacScripts, autoSwitchRules, settings } = state;
+  const { active, proxies, pacScripts, autoSwitchRules, ruleSubscriptions, settings } = state;
 
   if (active.mode === 'proxy' && active.proxyId) {
     const proxy = proxies.find((p) => p.id === active.proxyId);
@@ -63,14 +63,17 @@ function buildPrimaryProxyConfig(state: AppState): {
       autoSwitchRules,
       proxies,
       settings.bypassList,
-      active.autoSwitchFallbackId || 'direct'
+      active.autoSwitchFallbackId || 'direct',
+      ruleSubscriptions
     );
+    const activeSubCount = ruleSubscriptions.filter((s) => s.enabled && s.ruleCount > 0).length;
+    const subSuffix = activeSubCount > 0 ? ` + ${activeSubCount} list${activeSubCount === 1 ? '' : 's'}` : '';
     return {
       config: { mode: 'pac_script', pacScript: { data: pacCode, mandatory: false } },
       active: true,
       badgeText: 'AUTO',
       badgeColor: '#3b82f6',
-      title: `KiwiProxy — Auto-Switch (${autoSwitchRules.filter((r) => r.enabled).length} rules)`,
+      title: `KiwiProxy — Auto-Switch (${autoSwitchRules.filter((r) => r.enabled).length} rules${subSuffix})`,
     };
   }
 

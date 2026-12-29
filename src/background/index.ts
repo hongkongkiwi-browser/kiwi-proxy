@@ -1,11 +1,23 @@
 import { PROXY_CHEAP_COOKIE_NAME } from '../providers/proxyCheap';
 import { syncSingleProvider } from '../providers/index';
+import { fetchRuleSubscription } from '../providers/ruleSubscription';
+import { generateId } from '../shared/defaults';
+import { extractHostname } from '../shared/parsers';
 import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../shared/storage';
-import type { AppState, IpCheckResult, RuntimeMessage, SyncResult } from '../shared/types';
+import type {
+  AppState,
+  IpCheckResult,
+  RuleSubscriptionSyncResult,
+  RuntimeMessage,
+  SyncResult,
+} from '../shared/types';
 import { registerAuthListener } from './auth';
 import { applyProxyState, getProxyControlStatus } from './proxy';
 
 const SYNC_ALARM_NAME = 'kiwi-proxy-auto-sync';
+const MENU_PROXY_DOMAIN = 'kiwi-proxy-domain';
+const MENU_BYPASS_DOMAIN = 'kiwi-bypass-domain';
+const MENU_TOGGLE_PROXY = 'kiwi-toggle-proxy';
 
 let cachedState: AppState | null = null;
 let statePromise: Promise<AppState> | null = null;
@@ -47,10 +59,76 @@ async function commitState(next: AppState, reapplyProxy = false): Promise<AppSta
 async function scheduleSyncAlarm(state: AppState): Promise<void> {
   await chrome.alarms.clear(SYNC_ALARM_NAME);
   if (!state.settings.autoSyncEnabled) return;
-  const enabledProviders = state.providers.filter((p) => p.enabled && p.autoSyncMinutes > 0);
-  if (enabledProviders.length === 0) return;
-  const minMinutes = Math.max(5, Math.min(...enabledProviders.map((p) => p.autoSyncMinutes)));
+  const intervals: number[] = [];
+  for (const p of state.providers) {
+    if (p.enabled && p.autoSyncMinutes > 0) intervals.push(p.autoSyncMinutes);
+  }
+  for (const s of state.ruleSubscriptions) {
+    if (s.enabled && s.autoSyncMinutes > 0) intervals.push(s.autoSyncMinutes);
+  }
+  if (intervals.length === 0) return;
+  const minMinutes = Math.max(5, Math.min(...intervals));
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: minMinutes });
+}
+
+async function syncSingleRuleSubscription(
+  state: AppState,
+  subscriptionId: string
+): Promise<{ nextState: AppState; result: RuleSubscriptionSyncResult }> {
+  const sub = state.ruleSubscriptions.find((s) => s.id === subscriptionId);
+  if (!sub) {
+    return {
+      nextState: state,
+      result: { subscriptionId, ok: false, ruleCount: 0, error: 'Rule subscription not found' },
+    };
+  }
+  const fetched = await fetchRuleSubscription(sub);
+  const now = new Date().toISOString();
+  const nextSubs = state.ruleSubscriptions.map((s) =>
+    s.id === subscriptionId
+      ? {
+          ...s,
+          lastSyncedAt: fetched.ok ? now : s.lastSyncedAt,
+          lastError: fetched.ok ? undefined : fetched.error,
+          ruleCount: fetched.ok ? fetched.ruleCount : s.ruleCount,
+          parsed: fetched.ok && fetched.parsed ? fetched.parsed : s.parsed,
+        }
+      : s
+  );
+  return {
+    nextState: { ...state, ruleSubscriptions: nextSubs },
+    result: {
+      subscriptionId,
+      ok: fetched.ok,
+      ruleCount: fetched.ok ? fetched.ruleCount : sub.ruleCount,
+      error: fetched.error,
+    },
+  };
+}
+
+async function syncAllRuleSubscriptions(onlyDue = false): Promise<RuleSubscriptionSyncResult[]> {
+  return withStateLock(async () => {
+    let state = await getState();
+    const results: RuleSubscriptionSyncResult[] = [];
+    const now = Date.now();
+    for (const sub of state.ruleSubscriptions) {
+      if (!sub.enabled) continue;
+      if (onlyDue && sub.lastSyncedAt) {
+        const elapsedMs = now - Date.parse(sub.lastSyncedAt);
+        const intervalMs = Math.max(15, sub.autoSyncMinutes || 360) * 60_000;
+        if (Number.isFinite(elapsedMs) && elapsedMs < intervalMs - 30_000) {
+          continue;
+        }
+      }
+      const { nextState, result } = await syncSingleRuleSubscription(state, sub.id);
+      state = nextState;
+      results.push(result);
+    }
+    if (results.length > 0) {
+      await commitState(state, state.active.mode === 'auto-switch');
+    }
+    return results;
+  });
 }
 
 async function syncAllProviders(onlyDue = false): Promise<SyncResult[]> {
@@ -133,14 +211,119 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
 // 1. Register onAuthRequired SYNCHRONOUSLY at top level (MV3 requirement + Incognito-safe)
 registerAuthListener(getState);
 
-// 2. Startup & Install hooks
+// 2. Startup & Install hooks + SmartProxy-style Context Menus
+function setupContextMenus(): void {
+  if (!chrome.contextMenus) return;
+  try {
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: MENU_PROXY_DOMAIN,
+        title: 'KiwiProxy: Always proxy this domain (Auto-Switch)',
+        contexts: ['page', 'frame', 'link'],
+      });
+      chrome.contextMenus.create({
+        id: MENU_BYPASS_DOMAIN,
+        title: 'KiwiProxy: Bypass this domain (Direct)',
+        contexts: ['page', 'frame', 'link'],
+      });
+      chrome.contextMenus.create({
+        id: MENU_TOGGLE_PROXY,
+        title: 'KiwiProxy: Toggle Proxy On / Off',
+        contexts: ['page', 'action'],
+      });
+    });
+  } catch (err) {
+    console.warn('[KiwiProxy] Context menu setup skipped:', err);
+  }
+}
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    void withStateLock(async () => {
+      const state = await getState();
+      if (info.menuItemId === MENU_TOGGLE_PROXY) {
+        const toggled = toggleLastActiveState(state);
+        if (toggled !== state) {
+          await commitState(toggled, true);
+        }
+        return;
+      }
+
+      const rawUrl = info.linkUrl || info.pageUrl || tab?.url || '';
+      const host = extractHostname(rawUrl);
+      if (!host) return;
+
+      if (info.menuItemId === MENU_BYPASS_DOMAIN) {
+        if (!state.settings.bypassList.some((h) => h.toLowerCase() === host.toLowerCase())) {
+          await commitState(
+            {
+              ...state,
+              settings: {
+                ...state.settings,
+                bypassList: [...state.settings.bypassList, host],
+              },
+            },
+            true
+          );
+        }
+        return;
+      }
+
+      if (info.menuItemId === MENU_PROXY_DOMAIN) {
+        const targetProxyId =
+          (state.active.mode === 'proxy' && state.active.proxyId) ||
+          (state.lastActive?.mode === 'proxy' && state.lastActive.proxyId) ||
+          state.proxies.find((p) => p.favorite)?.id ||
+          state.proxies[0]?.id;
+        if (!targetProxyId) return;
+
+        const exists = state.autoSwitchRules.some(
+          (r) =>
+            r.matchType === 'domain' &&
+            r.pattern.toLowerCase() === host.toLowerCase() &&
+            r.targetId === targetProxyId
+        );
+        const nextRules = exists
+          ? state.autoSwitchRules
+          : [
+              {
+                id: generateId('rule'),
+                enabled: true,
+                matchType: 'domain' as const,
+                pattern: host,
+                targetId: targetProxyId,
+              },
+              ...state.autoSwitchRules,
+            ];
+        const nextActive = {
+          ...state.active,
+          mode: 'auto-switch' as const,
+          proxyId: undefined,
+          pacId: undefined,
+        };
+        await commitState(
+          {
+            ...state,
+            autoSwitchRules: nextRules,
+            active: nextActive,
+            lastActive: nextActive,
+          },
+          true
+        );
+      }
+    });
+  });
+}
+
 async function initializeExtension(): Promise<void> {
+  setupContextMenus();
   await withStateLock(async () => {
     const state = await getState();
     await applyProxyState(state);
     await scheduleSyncAlarm(state);
   });
   await syncAllProviders(false);
+  await syncAllRuleSubscriptions(true);
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -151,10 +334,11 @@ chrome.runtime.onStartup.addListener(() => {
   void initializeExtension();
 });
 
-// 3. Periodic auto-sync alarm (only sync providers whose interval has elapsed)
+// 3. Periodic auto-sync alarm (only sync providers & rule lists whose interval has elapsed)
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC_ALARM_NAME) {
     void syncAllProviders(true);
+    void syncAllRuleSubscriptions(true);
   }
 });
 
@@ -547,6 +731,45 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const { nextState, result } = await syncSingleProvider(state, msg.id);
             const committed = await commitState(nextState, true);
             sendResponse({ ok: result.ok, state: committed, result });
+            return;
+          }
+
+          case 'SAVE_RULE_SUBSCRIPTION': {
+            const exists = state.ruleSubscriptions.some((s) => s.id === msg.subscription.id);
+            const ruleSubscriptions = exists
+              ? state.ruleSubscriptions.map((s) =>
+                  s.id === msg.subscription.id ? msg.subscription : s
+                )
+              : [...state.ruleSubscriptions, msg.subscription];
+            const next = await commitState(
+              { ...state, ruleSubscriptions },
+              state.active.mode === 'auto-switch'
+            );
+            await scheduleSyncAlarm(next);
+            sendResponse({ ok: true, state: next });
+            return;
+          }
+
+          case 'DELETE_RULE_SUBSCRIPTION': {
+            const ruleSubscriptions = state.ruleSubscriptions.filter((s) => s.id !== msg.id);
+            const next = await commitState(
+              { ...state, ruleSubscriptions },
+              state.active.mode === 'auto-switch'
+            );
+            await scheduleSyncAlarm(next);
+            sendResponse({ ok: true, state: next });
+            return;
+          }
+
+          case 'SYNC_RULE_SUBSCRIPTION': {
+            const { nextState, result } = await syncSingleRuleSubscription(state, msg.id);
+            const committed = await commitState(nextState, state.active.mode === 'auto-switch');
+            sendResponse({
+              ok: result.ok,
+              state: committed,
+              ruleSubscriptionResult: result,
+              error: result.error,
+            });
             return;
           }
 

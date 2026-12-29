@@ -42,6 +42,7 @@ export const DEFAULT_STATE: AppState = {
   proxies: [],
   pacScripts: [],
   autoSwitchRules: [],
+  ruleSubscriptions: [],
   providers: [DEFAULT_PROXY_CHEAP_PROVIDER],
   active: {
     mode: 'direct',
@@ -49,6 +50,28 @@ export const DEFAULT_STATE: AppState = {
   },
   settings: { ...DEFAULT_SETTINGS },
 };
+
+export interface RuleSubscriptionPreset {
+  name: string;
+  url: string;
+  format: 'auto' | 'autoproxy' | 'domains';
+  description: string;
+}
+
+export const RULE_SUBSCRIPTION_PRESETS: RuleSubscriptionPreset[] = [
+  {
+    name: 'GFWList (Official AutoProxy)',
+    url: 'https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt',
+    format: 'autoproxy',
+    description: 'Community-maintained Base64 AutoProxy rule list (6,000+ domains)',
+  },
+  {
+    name: 'GFWList (jsDelivr CDN)',
+    url: 'https://cdn.jsdelivr.net/gh/gfwlist/gfwlist/gfwlist.txt',
+    format: 'autoproxy',
+    description: 'CDN mirror of GFWList AutoProxy rule list',
+  },
+];
 
 export const PROFILE_COLORS = [
   '#10b981', // emerald

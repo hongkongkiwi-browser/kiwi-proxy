@@ -206,14 +206,110 @@ export function parseCurlCommand(cmd: string): ProxyProfile | null {
 }
 
 /**
- * Parse bulk proxy text (either JSON array or newline-separated proxy lines).
+ * Attempt to Base64-decode a proxy subscription payload (common for URL subscriptions).
+ */
+function maybeDecodeBase64Proxies(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes(':') || trimmed.includes(',') || trimmed.includes('\t')) {
+    return trimmed;
+  }
+  const compact = trimmed.replace(/\s+/g, '');
+  if (compact.length < 12 || compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+    return trimmed;
+  }
+  try {
+    const decoded = atob(compact);
+    if (decoded.includes(':') || decoded.includes(',')) {
+      return decoded;
+    }
+  } catch {
+    // Not Base64
+  }
+  return trimmed;
+}
+
+/**
+ * Parse a simple CSV/TSV proxy list when a header row is present
+ * (e.g. `host,port,username,password,protocol,country,name` or `ip,port,...`).
+ */
+function tryParseCsvProxies(
+  text: string,
+  source: ProxySource,
+  providerId?: string
+): ProxyProfile[] | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  if (lines.length < 2) return null;
+
+  const firstLine = lines[0];
+  const sep = firstLine.includes('\t') ? '\t' : firstLine.includes(',') ? ',' : null;
+  if (!sep) return null;
+
+  const headers = firstLine
+    .split(sep)
+    .map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
+
+  const hostIdx = headers.findIndex((h) =>
+    ['host', 'ip', 'ip_address', 'proxy_address', 'server', 'address'].includes(h)
+  );
+  const portIdx = headers.findIndex((h) => ['port', 'http_port', 'httpport'].includes(h));
+  if (hostIdx < 0 || portIdx < 0) return null;
+
+  const userIdx = headers.findIndex((h) => ['username', 'user', 'login'].includes(h));
+  const passIdx = headers.findIndex((h) => ['password', 'pass', 'pwd'].includes(h));
+  const protoIdx = headers.findIndex((h) => ['protocol', 'type', 'scheme'].includes(h));
+  const countryIdx = headers.findIndex((h) =>
+    ['country', 'country_code', 'countrycode', 'cc'].includes(h)
+  );
+  const nameIdx = headers.findIndex((h) => ['name', 'label', 'title'].includes(h));
+
+  const now = new Date().toISOString();
+  const out: ProxyProfile[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
+    const host = (cols[hostIdx] ?? '').trim();
+    const port = Number(cols[portIdx]);
+    if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      continue;
+    }
+    const protocol = protoIdx >= 0 && cols[protoIdx] ? normalizeProtocol(cols[protoIdx]) : 'http';
+    const username = userIdx >= 0 && cols[userIdx] ? cols[userIdx] : undefined;
+    const password = passIdx >= 0 && cols[passIdx] !== undefined && cols[passIdx] !== '' ? cols[passIdx] : undefined;
+    const countryRaw = countryIdx >= 0 ? cols[countryIdx]?.trim().toUpperCase() : undefined;
+    const countryCode = countryRaw && /^[A-Z]{2}$/.test(countryRaw) ? countryRaw : undefined;
+    const displayHost = host.includes(':') ? `[${host}]` : host;
+    const name = nameIdx >= 0 && cols[nameIdx] ? cols[nameIdx] : `${displayHost}:${port}`;
+
+    out.push({
+      id: generateId('proxy'),
+      name,
+      protocol,
+      host,
+      port,
+      username,
+      password,
+      countryCode,
+      source,
+      providerId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return out;
+}
+
+/**
+ * Parse bulk proxy text (JSON array/object, Base64-encoded list, CSV/TSV with header, or newline-separated proxy lines).
  */
 export function parseBulkProxies(
   text: string,
   source: ProxySource = 'manual',
   providerId?: string
 ): ProxyProfile[] {
-  const trimmed = text.trim();
+  const decoded = maybeDecodeBase64Proxies(text);
+  const trimmed = decoded.trim();
   if (!trimmed) return [];
 
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
@@ -262,9 +358,12 @@ export function parseBulkProxies(
       }
       return out;
     } catch {
-      // Fall through to line-based parser
+      // Fall through to CSV / line-based parser
     }
   }
+
+  const csvResult = tryParseCsvProxies(trimmed, source, providerId);
+  if (csvResult) return csvResult;
 
   return trimmed
     .split(/\r?\n/)

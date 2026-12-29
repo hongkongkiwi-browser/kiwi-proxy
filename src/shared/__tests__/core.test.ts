@@ -6,8 +6,9 @@ import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
+import { parseRuleList } from '../ruleListParser';
 import { buildBackupPayload, parseBackupJson } from '../storage';
-import type { ProxyProfile } from '../types';
+import type { ProxyProfile, RuleSubscription } from '../types';
 
 describe('parsers', () => {
   it('parses URL, user:pass@host:port, and host:port:user:pass formats', () => {
@@ -731,5 +732,146 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
     const second = parseBackupJson(legacy, first);
     expect(first.proxies).toHaveLength(1);
     expect(second.proxies).toHaveLength(1);
+  });
+
+  it('parses Base64 and CSV/TSV proxy lists in parseBulkProxies', () => {
+    const b64 = btoa('http://u1:p1@10.0.0.1:8080\nsocks5://10.0.0.2:1080\n');
+    const decoded = parseBulkProxies(b64, 'subscription', 'sub-1');
+    expect(decoded).toHaveLength(2);
+    expect(decoded[0]).toMatchObject({ protocol: 'http', host: '10.0.0.1', port: 8080, username: 'u1', password: 'p1' });
+    expect(decoded[1]).toMatchObject({ protocol: 'socks5', host: '10.0.0.2', port: 1080 });
+
+    const csv = [
+      'host,port,username,password,protocol,country,name',
+      '203.0.113.10,8080,alice,secret,http,US,US Node',
+      '203.0.113.11,1080,,,socks5,JP,JP Node',
+    ].join('\n');
+    const fromCsv = parseBulkProxies(csv, 'subscription', 'sub-2');
+    expect(fromCsv).toHaveLength(2);
+    expect(fromCsv[0]).toMatchObject({
+      host: '203.0.113.10',
+      port: 8080,
+      username: 'alice',
+      password: 'secret',
+      protocol: 'http',
+      countryCode: 'US',
+      name: 'US Node',
+    });
+    expect(fromCsv[1]).toMatchObject({ host: '203.0.113.11', port: 1080, protocol: 'socks5', countryCode: 'JP' });
+  });
+
+  it('parses AutoProxy / Base64 GFWList and plain domain lists and compiles them into PAC with O(1) domain lookup', () => {
+    const rawAutoProxy = [
+      '[AutoProxy 0.2.9]',
+      '! Comment line',
+      '||google.com',
+      '@@||cn.google.com',
+      '.twitter.com',
+      '|https://api.blocked.org/v1',
+      '/^https?:\\/\\/secret-[0-9]+\\.example\\.net\\//',
+      'github.com',
+    ].join('\n');
+
+    const parsedB64 = parseRuleList(btoa(rawAutoProxy), 'auto');
+    expect(parsedB64.includeDomains).toEqual(expect.arrayContaining(['google.com', 'twitter.com', 'github.com']));
+    expect(parsedB64.excludeDomains).toEqual(['cn.google.com']);
+    expect(parsedB64.includeWildcards).toContain('https://api.blocked.org/v1*');
+    expect(parsedB64.includeRegexes).toHaveLength(1);
+    expect(parsedB64.ruleCount).toBe(6);
+
+    const parsedDomains = parseRuleList('0.0.0.0 ads.example.com\n*.tracker.io\n# comment\nnews.ycombinator.com\n', 'domains');
+    expect(parsedDomains.includeDomains).toEqual(
+      expect.arrayContaining(['ads.example.com', 'tracker.io', 'news.ycombinator.com'])
+    );
+
+    const proxy: ProxyProfile = {
+      id: 'p-us',
+      name: 'US Proxy',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const sub: RuleSubscription = {
+      id: 'rsub-gfw',
+      name: 'GFWList',
+      url: 'https://example.com/gfwlist.txt',
+      format: 'autoproxy',
+      targetId: 'p-us',
+      enabled: true,
+      autoSyncMinutes: 360,
+      ruleCount: parsedB64.ruleCount,
+      parsed: parsedB64,
+    };
+
+    const pac = compileAutoSwitchPac([], [proxy], [], 'direct', [sub]);
+    const fn = new Function(
+      'isPlainHostName',
+      'dnsDomainIs',
+      'shExpMatch',
+      'isInNet',
+      `${pac}\nreturn FindProxyForURL;`
+    )(
+      (h: string) => !h.includes('.'),
+      (h: string, d: string) => h === d.replace(/^\./, '') || h.endsWith(d),
+      (str: string, pat: string) =>
+        new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`).test(str),
+      () => false
+    ) as (url: string, host: string) => string;
+
+    // Included domain & subdomain match
+    expect(fn('https://www.google.com/search', 'www.google.com')).toBe('PROXY 1.2.3.4:8080');
+    expect(evaluateAutoSwitchUrl('https://www.google.com/search', [], [proxy], [], 'direct', [sub])?.matchedBy).toBe('subscription');
+
+    // @@ exclusion overrides parent domain within same subscription
+    expect(fn('https://cn.google.com/', 'cn.google.com')).toBe('DIRECT');
+    expect(evaluateAutoSwitchUrl('https://cn.google.com/', [], [proxy], [], 'direct', [sub])?.matchedBy).toBe('fallback');
+
+    // URL start anchor & regex match
+    expect(fn('https://api.blocked.org/v1/items', 'api.blocked.org')).toBe('PROXY 1.2.3.4:8080');
+    expect(fn('https://secret-42.example.net/path', 'secret-42.example.net')).toBe('PROXY 1.2.3.4:8080');
+    expect(evaluateAutoSwitchUrl('https://secret-42.example.net/path', [], [proxy], [], 'direct', [sub])?.matchedBy).toBe('subscription');
+
+    // Unlisted site falls back to DIRECT
+    expect(fn('https://example.org/', 'example.org')).toBe('DIRECT');
+  });
+
+  it('exports and imports ruleSubscriptions cleanly while stripping tokens and parsed caches', () => {
+    const stateWithSub = {
+      ...DEFAULT_STATE,
+      ruleSubscriptions: [
+        {
+          id: 'rsub-1',
+          name: 'GFWList',
+          url: 'https://example.com/gfwlist.txt',
+          format: 'autoproxy' as const,
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          token: 'secret-token',
+          ruleCount: 500,
+          parsed: {
+            includeDomains: ['google.com'],
+            excludeDomains: [],
+            includeWildcards: [],
+            excludeWildcards: [],
+            includeRegexes: [],
+            excludeRegexes: [],
+            ruleCount: 1,
+          },
+        },
+      ],
+    };
+    const backup = buildBackupPayload(stateWithSub);
+    expect(backup.ruleSubscriptions).toHaveLength(1);
+    expect('token' in (backup.ruleSubscriptions?.[0] ?? {})).toBe(false);
+    expect('parsed' in (backup.ruleSubscriptions?.[0] ?? {})).toBe(false);
+
+    const restored = parseBackupJson(JSON.stringify(backup), stateWithSub);
+    expect(restored.ruleSubscriptions).toHaveLength(1);
+    expect(restored.ruleSubscriptions[0].token).toBe('secret-token');
+    expect(restored.ruleSubscriptions[0].parsed?.includeDomains).toEqual(['google.com']);
   });
 });

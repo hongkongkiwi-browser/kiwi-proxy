@@ -1,4 +1,11 @@
-import type { AppState, IpCheckResult, ProxyControlStatus, RuntimeMessage, SyncResult } from './types';
+import type {
+  AppState,
+  IpCheckResult,
+  ProxyControlStatus,
+  RuleSubscriptionSyncResult,
+  RuntimeMessage,
+  SyncResult,
+} from './types';
 
 export interface RuntimeResponse {
   ok: boolean;
@@ -6,6 +13,7 @@ export interface RuntimeResponse {
   controlStatus?: ProxyControlStatus;
   result?: SyncResult;
   results?: SyncResult[];
+  ruleSubscriptionResult?: RuleSubscriptionSyncResult;
   ipResult?: IpCheckResult;
   json?: string;
   importedCount?: number;

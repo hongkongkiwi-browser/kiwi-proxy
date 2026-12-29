@@ -22,6 +22,7 @@ import {
   formatProxyUrl,
   generateId,
 } from '../shared/defaults';
+import { evaluateAutoSwitchUrl } from '../shared/pac';
 import { extractHostname } from '../shared/parsers';
 import { sendRuntimeMessage } from '../shared/runtime';
 import { STORAGE_KEY } from '../shared/storage';
@@ -42,6 +43,7 @@ export function Popup(): React.ReactElement {
   const [checkingIp, setCheckingIp] = useState(false);
   const [ipInfo, setIpInfo] = useState<IpCheckResult | null>(null);
   const [currentHost, setCurrentHost] = useState<string | null>(null);
+  const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
   const [controlStatus, setControlStatus] = useState<ProxyControlStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -53,7 +55,9 @@ export function Popup(): React.ReactElement {
       if (r.controlStatus) setControlStatus(r.controlStatus);
     });
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      setCurrentHost(extractHostname(tabs[0]?.url));
+      const url = tabs[0]?.url ?? null;
+      setCurrentUrl(url);
+      setCurrentHost(extractHostname(url ?? undefined));
     });
     if (chrome.extension?.isAllowedIncognitoAccess) {
       chrome.extension.isAllowedIncognitoAccess((allowed) => {
@@ -95,6 +99,28 @@ export function Popup(): React.ReactElement {
     const lower = currentHost.toLowerCase();
     return state.settings.bypassList.some((h) => h.toLowerCase() === lower);
   }, [state, currentHost]);
+
+  const currentTabRoute = useMemo(() => {
+    if (!state || !currentUrl || state.active.mode !== 'auto-switch') return null;
+    return evaluateAutoSwitchUrl(
+      currentUrl,
+      state.autoSwitchRules,
+      state.proxies,
+      state.settings.bypassList,
+      state.active.autoSwitchFallbackId || 'direct',
+      state.ruleSubscriptions
+    );
+  }, [state, currentUrl]);
+
+  const quickRuleTargetProxy = useMemo(() => {
+    if (!state) return null;
+    if (activeProxy) return activeProxy;
+    if (state.lastActive?.mode === 'proxy' && state.lastActive.proxyId) {
+      const prev = state.proxies.find((p) => p.id === state.lastActive?.proxyId);
+      if (prev) return prev;
+    }
+    return state.proxies.find((p) => p.favorite) ?? state.proxies[0] ?? null;
+  }, [state, activeProxy]);
 
   const filteredProxies = useMemo(() => {
     if (!state) return [];
@@ -245,12 +271,12 @@ export function Popup(): React.ReactElement {
   };
 
   const addQuickRuleForHost = async () => {
-    if (!currentHost || !activeProxy) return;
+    if (!currentHost || !quickRuleTargetProxy) return;
     const alreadyExists = state?.autoSwitchRules.some(
       (rule) =>
         rule.matchType === 'domain' &&
         rule.pattern.toLowerCase() === currentHost.toLowerCase() &&
-        rule.targetId === activeProxy.id
+        rule.targetId === quickRuleTargetProxy.id
     );
     if (alreadyExists) {
       showNotice(`Rule already exists for ${currentHost}`);
@@ -263,12 +289,12 @@ export function Popup(): React.ReactElement {
         enabled: true,
         matchType: 'domain',
         pattern: currentHost,
-        targetId: activeProxy.id,
+        targetId: quickRuleTargetProxy.id,
       },
     });
     if (r.state) {
       setState(r.state);
-      showNotice(`Rule added: ${currentHost} → ${activeProxy.name}`);
+      showNotice(`Rule added: ${currentHost} → ${quickRuleTargetProxy.name}`);
     }
   };
 
@@ -337,7 +363,11 @@ export function Popup(): React.ReactElement {
               {state.active.mode === 'proxy' && activeProxy
                 ? `${activeProxy.protocol.toUpperCase()} · ${activeProxy.host}:${activeProxy.port}`
                 : state.active.mode === 'auto-switch'
-                  ? `${state.autoSwitchRules.filter((r) => r.enabled).length} active rules · Incognito-safe`
+                  ? `${state.autoSwitchRules.filter((r) => r.enabled).length} rules${
+                      state.ruleSubscriptions.filter((s) => s.enabled && s.ruleCount > 0).length > 0
+                        ? ` · ${state.ruleSubscriptions.filter((s) => s.enabled && s.ruleCount > 0).length} lists`
+                        : ''
+                    } · Incognito-safe`
                   : 'Traffic goes directly without proxy'}
             </div>
           </div>
@@ -434,18 +464,39 @@ export function Popup(): React.ReactElement {
         </div>
       )}
 
-      {/* Current Tab Quick Bypass & Rule */}
+      {/* Current Tab Quick Bypass, Live Route & Rule */}
       {currentHost && (
         <div className="quick-bar">
-          <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            Site: <strong style={{ color: 'var(--text)' }}>{currentHost}</strong>
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden' }}>
+            <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <strong style={{ color: 'var(--text)' }}>{currentHost}</strong>
+            </span>
+            {currentTabRoute && (
+              <span
+                className={`pill ${currentTabRoute.pacDirective === 'DIRECT' ? 'pill-blue' : 'pill-green'}`}
+                title={
+                  currentTabRoute.matchedBy === 'subscription' && currentTabRoute.subscription
+                    ? `Matched list: ${currentTabRoute.subscription.name} → ${currentTabRoute.targetLabel}`
+                    : currentTabRoute.matchedBy === 'rule' && currentTabRoute.rule
+                      ? `Matched rule: ${currentTabRoute.rule.pattern} → ${currentTabRoute.targetLabel}`
+                      : currentTabRoute.targetLabel
+                }
+                style={{ flexShrink: 0 }}
+              >
+                {currentTabRoute.pacDirective === 'DIRECT'
+                  ? 'DIRECT'
+                  : currentTabRoute.matchedBy === 'subscription'
+                    ? 'LIST'
+                    : 'PROXY'}
+              </span>
+            )}
+          </div>
           <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-            {activeProxy && (
+            {quickRuleTargetProxy && (
               <button
                 className="btn btn-sm"
                 onClick={addQuickRuleForHost}
-                title={`Add Auto-Switch rule: ${currentHost} → ${activeProxy.name}`}
+                title={`Add Auto-Switch rule: ${currentHost} → ${quickRuleTargetProxy.name}`}
               >
                 <Plus size={11} /> Rule
               </button>

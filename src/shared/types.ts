@@ -46,6 +46,35 @@ export interface AutoSwitchRule {
   note?: string;
 }
 
+export type RuleSubscriptionFormat = 'auto' | 'autoproxy' | 'domains';
+
+export interface ParsedRuleList {
+  includeDomains: string[];
+  excludeDomains: string[];
+  includeWildcards: string[];
+  excludeWildcards: string[];
+  includeRegexes: string[];
+  excludeRegexes: string[];
+  ruleCount: number;
+}
+
+export interface RuleSubscription {
+  id: string;
+  name: string;
+  url: string;
+  format: RuleSubscriptionFormat;
+  /** 'direct' | proxy profile id */
+  targetId: string;
+  enabled: boolean;
+  autoSyncMinutes: number;
+  /** Optional Bearer token for private rule lists */
+  token?: string;
+  lastSyncedAt?: string;
+  lastError?: string;
+  ruleCount: number;
+  parsed?: ParsedRuleList;
+}
+
 export type ConnectionMode = 'direct' | 'proxy' | 'pac' | 'auto-switch';
 
 export type ProxyScopeMode = 'regular' | 'regular_only';
@@ -99,6 +128,7 @@ export interface AppState {
   proxies: ProxyProfile[];
   pacScripts: PacScript[];
   autoSwitchRules: AutoSwitchRule[];
+  ruleSubscriptions: RuleSubscription[];
   providers: ProviderAccount[];
   active: ActiveConnection;
   /** Last non-direct connection, used by quick reconnect & keyboard toggle */
@@ -113,8 +143,16 @@ export interface BackupPayload {
   proxies: ProxyProfile[];
   pacScripts: PacScript[];
   autoSwitchRules: AutoSwitchRule[];
+  ruleSubscriptions?: Array<Omit<RuleSubscription, 'token' | 'parsed'>>;
   providers: Array<Omit<ProviderAccount, 'token'>>;
   settings: AppSettings;
+}
+
+export interface RuleSubscriptionSyncResult {
+  subscriptionId: string;
+  ok: boolean;
+  ruleCount: number;
+  error?: string;
 }
 
 export interface SyncResult {
@@ -151,6 +189,9 @@ export type RuntimeMessage =
   | { type: 'DELETE_PAC'; id: string }
   | { type: 'SAVE_RULES'; rules: AutoSwitchRule[] }
   | { type: 'ADD_RULE'; rule: AutoSwitchRule }
+  | { type: 'SAVE_RULE_SUBSCRIPTION'; subscription: RuleSubscription }
+  | { type: 'DELETE_RULE_SUBSCRIPTION'; id: string }
+  | { type: 'SYNC_RULE_SUBSCRIPTION'; id: string }
   | { type: 'SAVE_SETTINGS'; settings: Partial<AppSettings> }
   | { type: 'ADD_BYPASS_HOST'; host: string }
   | { type: 'REMOVE_BYPASS_HOST'; host: string }

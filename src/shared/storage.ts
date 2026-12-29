@@ -23,6 +23,7 @@ export async function loadState(): Promise<AppState> {
     proxies: Array.isArray(saved.proxies) ? saved.proxies : [],
     pacScripts: Array.isArray(saved.pacScripts) ? saved.pacScripts : [],
     autoSwitchRules: Array.isArray(saved.autoSwitchRules) ? saved.autoSwitchRules : [],
+    ruleSubscriptions: Array.isArray(saved.ruleSubscriptions) ? saved.ruleSubscriptions : [],
     providers,
     active: {
       mode: saved.active?.mode ?? 'direct',
@@ -60,6 +61,7 @@ export function buildBackupPayload(state: AppState): BackupPayload {
     proxies: state.proxies.filter((p) => p.source === 'manual'),
     pacScripts: state.pacScripts,
     autoSwitchRules: state.autoSwitchRules,
+    ruleSubscriptions: state.ruleSubscriptions.map(({ token: _t, parsed: _p, ...rest }) => rest),
     providers: state.providers.map(({ token: _omit, ...rest }) => rest),
     settings: state.settings,
   };
@@ -273,11 +275,44 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       nextLastActive = { ...nextLastActive, autoSwitchFallbackId: 'direct' };
     }
 
+    const seenRuleSubIds = new Set<string>();
+    const validSubFormats = new Set(['auto', 'autoproxy', 'domains']);
+    const nextRuleSubscriptions = Array.isArray(payload.ruleSubscriptions)
+      ? payload.ruleSubscriptions
+          .filter(
+            (s) =>
+              s &&
+              typeof s.id === 'string' &&
+              s.id.trim().length > 0 &&
+              typeof s.name === 'string' &&
+              typeof s.url === 'string' &&
+              s.url.trim().length > 0 &&
+              typeof s.targetId === 'string'
+          )
+          .map((s) => {
+            const id = seenRuleSubIds.has(s.id) ? generateId('rsub') : s.id;
+            seenRuleSubIds.add(id);
+            const existing = current.ruleSubscriptions.find((e) => e.id === id);
+            return {
+              ...s,
+              id,
+              url: s.url.trim(),
+              format: validSubFormats.has(s.format) ? s.format : ('auto' as const),
+              enabled: typeof s.enabled === 'boolean' ? s.enabled : true,
+              autoSyncMinutes: Math.max(15, Math.floor(Number(s.autoSyncMinutes)) || 360),
+              ruleCount: existing?.ruleCount ?? 0,
+              parsed: existing?.parsed,
+              token: existing?.token,
+            };
+          })
+      : current.ruleSubscriptions;
+
     return {
       ...current,
       proxies: nextProxies,
       pacScripts: nextPacScripts,
       autoSwitchRules: nextRules,
+      ruleSubscriptions: nextRuleSubscriptions,
       providers: mergedProviders,
       active: nextActive,
       lastActive: nextLastActive,

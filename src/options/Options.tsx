@@ -30,6 +30,7 @@ import {
   formatProxyUrl,
   generateId,
   PROFILE_COLORS,
+  RULE_SUBSCRIPTION_PRESETS,
 } from '../shared/defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../shared/pac';
 import { parseBulkProxies, parseCurlCommand } from '../shared/parsers';
@@ -44,6 +45,8 @@ import type {
   ProxyProfile,
   ProxyProtocol,
   RuleMatchType,
+  RuleSubscription,
+  RuleSubscriptionFormat,
 } from '../shared/types';
 
 type Section = 'proxies' | 'providers' | 'rules' | 'pac' | 'bypass' | 'settings';
@@ -74,6 +77,15 @@ export function Options(): React.ReactElement {
   const [ruleTarget, setRuleTarget] = useState('direct');
   const [ruleTestUrl, setRuleTestUrl] = useState('');
   const [showPacPreview, setShowPacPreview] = useState(false);
+
+  // Rule Subscription (AutoProxy / GFWList / Domain Lists) form state
+  const [ruleSubName, setRuleSubName] = useState('');
+  const [ruleSubUrl, setRuleSubUrl] = useState('');
+  const [ruleSubFormat, setRuleSubFormat] = useState<RuleSubscriptionFormat>('auto');
+  const [ruleSubTarget, setRuleSubTarget] = useState('direct');
+  const [ruleSubMinutes, setRuleSubMinutes] = useState(360);
+  const [ruleSubToken, setRuleSubToken] = useState('');
+  const [syncingRuleSubId, setSyncingRuleSubId] = useState<string | null>(null);
 
   // PAC script form state
   const [editingPacId, setEditingPacId] = useState<string | null>(null);
@@ -141,7 +153,8 @@ export function Options(): React.ReactElement {
       state.autoSwitchRules,
       state.proxies,
       state.settings.bypassList,
-      state.active.autoSwitchFallbackId || 'direct'
+      state.active.autoSwitchFallbackId || 'direct',
+      state.ruleSubscriptions
     );
   }, [state, ruleTestUrl]);
 
@@ -223,7 +236,8 @@ export function Options(): React.ReactElement {
       state.autoSwitchRules,
       state.proxies,
       state.settings.bypassList,
-      state.active.autoSwitchFallbackId || 'direct'
+      state.active.autoSwitchFallbackId || 'direct',
+      state.ruleSubscriptions
     );
   }, [state]);
 
@@ -1345,6 +1359,327 @@ export function Options(): React.ReactElement {
               )}
             </div>
 
+            {/* Rule Subscriptions (AutoProxy / GFWList / Domain Lists) */}
+            <div className="card">
+              <div className="card-title">Rule List Subscriptions (AutoProxy / GFWList / Domain Lists)</div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+                Subscribe to remote AutoProxy, SwitchyOmega, Base64 GFWList, or plain domain lists and route matching sites automatically.
+              </p>
+
+              {/* 1-click Presets */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12, alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Quick Presets:</span>
+                {RULE_SUBSCRIPTION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.url}
+                    className="btn btn-sm"
+                    title={preset.description}
+                    onClick={async () => {
+                      const defaultTarget =
+                        ruleSubTarget !== 'direct'
+                          ? ruleSubTarget
+                          : state.proxies[0]?.id ?? 'direct';
+                      const sub: RuleSubscription = {
+                        id: generateId('rsub'),
+                        name: preset.name,
+                        url: preset.url,
+                        format: preset.format,
+                        targetId: defaultTarget,
+                        enabled: true,
+                        autoSyncMinutes: 360,
+                        ruleCount: 0,
+                      };
+                      const saved = await sendRuntimeMessage({
+                        type: 'SAVE_RULE_SUBSCRIPTION',
+                        subscription: sub,
+                      });
+                      if (saved.state) setState(saved.state);
+                      setSyncingRuleSubId(sub.id);
+                      const synced = await sendRuntimeMessage({
+                        type: 'SYNC_RULE_SUBSCRIPTION',
+                        id: sub.id,
+                      });
+                      setSyncingRuleSubId(null);
+                      if (synced.state) setState(synced.state);
+                      if (synced.ok) {
+                        notify(
+                          `Added ${preset.name} (${synced.ruleSubscriptionResult?.ruleCount ?? 0} rules)`
+                        );
+                      } else {
+                        notify(synced.error || `Saved ${preset.name}, sync failed`);
+                      }
+                    }}
+                  >
+                    <Plus size={12} /> {preset.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid-3">
+                <div className="field">
+                  <label>List Name</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. GFWList or Work Domains"
+                    value={ruleSubName}
+                    onChange={(e) => setRuleSubName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Subscription URL</label>
+                  <input
+                    className="input"
+                    placeholder="https://raw.githubusercontent.com/.../gfwlist.txt"
+                    value={ruleSubUrl}
+                    onChange={(e) => setRuleSubUrl(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Route Matching Sites Via</label>
+                  <select
+                    className="select"
+                    value={ruleSubTarget}
+                    onChange={(e) => setRuleSubTarget(e.target.value)}
+                  >
+                    <option value="direct">DIRECT (No Proxy)</option>
+                    {state.proxies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.host}:{p.port})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid-3">
+                <div className="field">
+                  <label>List Format</label>
+                  <select
+                    className="select"
+                    value={ruleSubFormat}
+                    onChange={(e) => setRuleSubFormat(e.target.value as RuleSubscriptionFormat)}
+                  >
+                    <option value="auto">Auto-Detect (AutoProxy / Base64 / Domains)</option>
+                    <option value="autoproxy">AutoProxy / GFWList / SwitchyOmega</option>
+                    <option value="domains">Plain Domain / Hosts List</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Auto-Sync Interval (minutes)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={15}
+                    value={ruleSubMinutes}
+                    onChange={(e) => setRuleSubMinutes(Number(e.target.value))}
+                  />
+                </div>
+                <div className="field">
+                  <label>Bearer Token (optional)</label>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="Optional Authorization token"
+                    value={ruleSubToken}
+                    onChange={(e) => setRuleSubToken(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button
+                className="btn btn-primary"
+                onClick={async () => {
+                  const name = ruleSubName.trim();
+                  const url = ruleSubUrl.trim();
+                  if (!name || !url) {
+                    notify('List Name and Subscription URL are required');
+                    return;
+                  }
+                  try {
+                    const parsed = new URL(url);
+                    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                      notify('Subscription URL must start with http:// or https://');
+                      return;
+                    }
+                  } catch {
+                    notify('Invalid Subscription URL');
+                    return;
+                  }
+                  const sub: RuleSubscription = {
+                    id: generateId('rsub'),
+                    name,
+                    url,
+                    format: ruleSubFormat,
+                    targetId: ruleSubTarget,
+                    enabled: true,
+                    autoSyncMinutes: Math.max(15, Number(ruleSubMinutes) || 360),
+                    token: ruleSubToken.trim() || undefined,
+                    ruleCount: 0,
+                  };
+                  const saved = await sendRuntimeMessage({
+                    type: 'SAVE_RULE_SUBSCRIPTION',
+                    subscription: sub,
+                  });
+                  if (saved.state) {
+                    setState(saved.state);
+                    setRuleSubName('');
+                    setRuleSubUrl('');
+                    setRuleSubToken('');
+                  }
+                  setSyncingRuleSubId(sub.id);
+                  const synced = await sendRuntimeMessage({
+                    type: 'SYNC_RULE_SUBSCRIPTION',
+                    id: sub.id,
+                  });
+                  setSyncingRuleSubId(null);
+                  if (synced.state) setState(synced.state);
+                  if (synced.ok) {
+                    notify(`Synced ${name} (${synced.ruleSubscriptionResult?.ruleCount ?? 0} rules)`);
+                  } else {
+                    notify(synced.error || 'Saved list, but initial sync failed');
+                  }
+                }}
+              >
+                <Plus size={14} /> Add &amp; Sync Rule List
+              </button>
+
+              {state.ruleSubscriptions.length > 0 && (
+                <table className="table" style={{ marginTop: 14 }}>
+                  <thead>
+                    <tr>
+                      <th>On</th>
+                      <th>Rule List</th>
+                      <th>Rules</th>
+                      <th>Target</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.ruleSubscriptions.map((sub) => {
+                      const targetProxy = state.proxies.find((p) => p.id === sub.targetId);
+                      return (
+                        <tr key={sub.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={sub.enabled}
+                              onChange={async () => {
+                                const r = await sendRuntimeMessage({
+                                  type: 'SAVE_RULE_SUBSCRIPTION',
+                                  subscription: { ...sub, enabled: !sub.enabled },
+                                });
+                                if (r.state) setState(r.state);
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <div>
+                              <strong>{sub.name}</strong>{' '}
+                              <span className="pill">{sub.format}</span>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--text-muted)',
+                                maxWidth: 280,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={sub.url}
+                            >
+                              {sub.url}
+                            </div>
+                            {sub.lastError && (
+                              <div style={{ fontSize: 11, color: '#fca5a5' }}>{sub.lastError}</div>
+                            )}
+                          </td>
+                          <td>
+                            <span className={`pill ${sub.ruleCount > 0 ? 'pill-green' : 'pill-amber'}`}>
+                              {sub.ruleCount}
+                            </span>
+                          </td>
+                          <td>
+                            <select
+                              className="select"
+                              style={{ padding: '4px 8px', fontSize: 12 }}
+                              value={
+                                sub.targetId === 'direct' || targetProxy
+                                  ? sub.targetId
+                                  : '__missing__'
+                              }
+                              onChange={async (e) => {
+                                if (e.target.value === '__missing__') return;
+                                const r = await sendRuntimeMessage({
+                                  type: 'SAVE_RULE_SUBSCRIPTION',
+                                  subscription: { ...sub, targetId: e.target.value },
+                                });
+                                if (r.state) setState(r.state);
+                              }}
+                            >
+                              <option value="direct">DIRECT</option>
+                              {!targetProxy && sub.targetId !== 'direct' && (
+                                <option value="__missing__">Missing proxy</option>
+                              )}
+                              {state.proxies.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.host}:{p.port})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className="btn btn-sm"
+                                disabled={syncingRuleSubId === sub.id}
+                                title="Sync rule list now"
+                                onClick={async () => {
+                                  setSyncingRuleSubId(sub.id);
+                                  const r = await sendRuntimeMessage({
+                                    type: 'SYNC_RULE_SUBSCRIPTION',
+                                    id: sub.id,
+                                  });
+                                  setSyncingRuleSubId(null);
+                                  if (r.state) setState(r.state);
+                                  if (r.ok) {
+                                    notify(
+                                      `Synced ${sub.name} (${r.ruleSubscriptionResult?.ruleCount ?? 0} rules)`
+                                    );
+                                  } else {
+                                    notify(r.error || 'Sync failed');
+                                  }
+                                }}
+                              >
+                                <RefreshCw
+                                  size={12}
+                                  className={syncingRuleSubId === sub.id ? 'spin' : ''}
+                                />
+                              </button>
+                              <button
+                                className="btn btn-sm btn-danger"
+                                title="Delete rule list"
+                                onClick={async () => {
+                                  const r = await sendRuntimeMessage({
+                                    type: 'DELETE_RULE_SUBSCRIPTION',
+                                    id: sub.id,
+                                  });
+                                  if (r.state) {
+                                    setState(r.state);
+                                    notify(`Deleted ${sub.name}`);
+                                  }
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
             <div className="card">
               <div className="card-title">Test URL Against Rules</div>
               <div className="field" style={{ marginBottom: 8 }}>
@@ -1372,11 +1707,13 @@ export function Options(): React.ReactElement {
                       <span>
                         {ruleTestResult.matchedBy === 'rule' && ruleTestResult.rule
                           ? `Matched ${ruleTestResult.rule.matchType} rule: ${ruleTestResult.rule.pattern}`
-                          : ruleTestResult.matchedBy === 'bypass'
-                            ? `Matched bypass entry: ${ruleTestResult.bypassEntry}`
-                            : ruleTestResult.matchedBy === 'plain-host'
-                              ? 'Matched local plain hostname'
-                              : 'No rule matched — using default fallback'}
+                          : ruleTestResult.matchedBy === 'subscription' && ruleTestResult.subscription
+                            ? `Matched rule list: ${ruleTestResult.subscription.name}`
+                            : ruleTestResult.matchedBy === 'bypass'
+                              ? `Matched bypass entry: ${ruleTestResult.bypassEntry}`
+                              : ruleTestResult.matchedBy === 'plain-host'
+                                ? 'Matched local plain hostname'
+                                : 'No rule matched — using default fallback'}
                       </span>
                     </div>
                   )}
