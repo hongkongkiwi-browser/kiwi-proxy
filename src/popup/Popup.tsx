@@ -14,6 +14,7 @@ import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
 import { countryCodeToFlag } from '../shared/defaults';
 import { extractHostname } from '../shared/parsers';
 import { sendRuntimeMessage } from '../shared/runtime';
+import { STORAGE_KEY } from '../shared/storage';
 import type { AppState, IpCheckResult, ProxyProfile } from '../shared/types';
 
 type FilterTab = 'all' | 'favorites' | 'proxy-cheap' | 'manual' | 'pac';
@@ -26,6 +27,7 @@ export function Popup(): React.ReactElement {
   const [checkingIp, setCheckingIp] = useState(false);
   const [ipInfo, setIpInfo] = useState<IpCheckResult | null>(null);
   const [currentHost, setCurrentHost] = useState<string | null>(null);
+  const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -36,7 +38,22 @@ export function Popup(): React.ReactElement {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       setCurrentHost(extractHostname(tabs[0]?.url));
     });
+    if (chrome.extension?.isAllowedIncognitoAccess) {
+      chrome.extension.isAllowedIncognitoAccess((allowed) => {
+        setIncognitoAllowed(Boolean(allowed));
+      });
+    }
+    const handleStorageChange = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      areaName: string
+    ) => {
+      if (areaName === 'local' && changes[STORAGE_KEY]?.newValue) {
+        setState(changes[STORAGE_KEY].newValue as AppState);
+      }
+    };
+    chrome.storage.onChanged.addListener(handleStorageChange);
     return () => {
+      chrome.storage.onChanged.removeListener(handleStorageChange);
       if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
     };
   }, []);
@@ -130,7 +147,10 @@ export function Popup(): React.ReactElement {
       type: 'SET_ACTIVE',
       active: { ...state?.active, mode: 'pac', pacId, proxyId: undefined },
     });
-    if (r.state) setState(r.state);
+    if (r.state) {
+      setState(r.state);
+      setIpInfo(null);
+    }
   };
 
   const toggleFavorite = async (e: React.MouseEvent, id: string) => {
@@ -266,6 +286,12 @@ export function Popup(): React.ReactElement {
             {ipInfo.ok
               ? `${countryCodeToFlag(ipInfo.countryCode)} ${ipInfo.ip}${ipInfo.country ? ` · ${ipInfo.country}` : ''}${ipInfo.latencyMs ? ` (${ipInfo.latencyMs}ms)` : ''}`
               : `IP check failed: ${ipInfo.error}`}
+          </div>
+        )}
+
+        {incognitoAllowed === false && (
+          <div className="status-sub" style={{ marginTop: 6, color: '#fbbf24' }}>
+            Incognito access disabled — enable &ldquo;Allow in Incognito&rdquo; in chrome://extensions
           </div>
         )}
       </div>
@@ -434,11 +460,16 @@ export function Popup(): React.ReactElement {
         <span>
           Incognito:{' '}
           <strong>
-            {state.settings.incognitoOverride === 'direct'
-              ? 'Direct'
-              : state.settings.proxyScope === 'regular_only'
-                ? 'Skipped'
-                : 'Synced'}
+            {incognitoAllowed === false
+              ? 'Disabled'
+              : state.settings.incognitoOverride === 'direct'
+                ? 'Direct'
+                : state.settings.incognitoOverride !== 'inherit'
+                  ? (state.proxies.find((p) => p.id === state.settings.incognitoOverride)?.name ??
+                    'Override')
+                  : state.settings.proxyScope === 'regular_only'
+                    ? 'Skipped'
+                    : 'Synced'}
           </strong>
         </span>
       </div>

@@ -34,12 +34,14 @@ export function parseProxyLine(
     try {
       const u = new URL(trimmed);
       const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
-      if (!u.hostname || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+      const displayHost = host.includes(':') ? `[${host}]` : host;
       return {
         id: generateId('proxy'),
-        name: `${u.hostname}:${port}`,
+        name: `${displayHost}:${port}`,
         protocol: normalizeProtocol(u.protocol),
-        host: u.hostname,
+        host,
         port,
         username: u.username ? decodeURIComponent(u.username) : undefined,
         password: u.password ? decodeURIComponent(u.password) : undefined,
@@ -53,25 +55,29 @@ export function parseProxyLine(
     }
   }
 
-  // Format 2: user:pass@host:port or host:port@user:pass
+  const hostPortRe = /^(\[[0-9a-fA-F:]+\]|[^:\s]+):(\d{1,5})$/;
+
+  // Format 2: user:pass@host:port or host:port@user:pass (supports bracketed IPv6 [addr]:port)
   if (trimmed.includes('@')) {
     const atIdx = trimmed.lastIndexOf('@');
     const left = trimmed.slice(0, atIdx);
     const right = trimmed.slice(atIdx + 1);
 
     // Check if right is host:port (user:pass@host:port)
-    const rightMatch = right.match(/^([^:]+):(\d{1,5})$/);
+    const rightMatch = right.match(hostPortRe);
     if (rightMatch) {
       const port = Number(rightMatch[2]);
       if (port > 0 && port <= 65535) {
+        const host = rightMatch[1].replace(/^\[|\]$/g, '');
+        const displayHost = host.includes(':') ? `[${host}]` : host;
         const colonIdx = left.indexOf(':');
         const username = colonIdx >= 0 ? left.slice(0, colonIdx) : left;
         const password = colonIdx >= 0 ? left.slice(colonIdx + 1) : undefined;
         return {
           id: generateId('proxy'),
-          name: `${rightMatch[1]}:${port}`,
+          name: `${displayHost}:${port}`,
           protocol: 'http',
-          host: rightMatch[1],
+          host,
           port,
           username: username || undefined,
           password: password || undefined,
@@ -84,18 +90,20 @@ export function parseProxyLine(
     }
 
     // Check if left is host:port (host:port@user:pass)
-    const leftMatch = left.match(/^([^:]+):(\d{1,5})$/);
+    const leftMatch = left.match(hostPortRe);
     if (leftMatch) {
       const port = Number(leftMatch[2]);
       if (port > 0 && port <= 65535) {
+        const host = leftMatch[1].replace(/^\[|\]$/g, '');
+        const displayHost = host.includes(':') ? `[${host}]` : host;
         const colonIdx = right.indexOf(':');
         const username = colonIdx >= 0 ? right.slice(0, colonIdx) : right;
         const password = colonIdx >= 0 ? right.slice(colonIdx + 1) : undefined;
         return {
           id: generateId('proxy'),
-          name: `${leftMatch[1]}:${port}`,
+          name: `${displayHost}:${port}`,
           protocol: 'http',
-          host: leftMatch[1],
+          host,
           port,
           username: username || undefined,
           password: password || undefined,
@@ -108,7 +116,30 @@ export function parseProxyLine(
     }
   }
 
-  // Format 3: host:port:user:pass or host:port
+  // Format 3a: Bracketed IPv6 [host]:port or [host]:port:user:pass
+  const ipv6Match = trimmed.match(/^\[([0-9a-fA-F:]+)\]:(\d{1,5})(?::([^:]*):(.*))?$/);
+  if (ipv6Match) {
+    const host = ipv6Match[1];
+    const port = Number(ipv6Match[2]);
+    if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) return null;
+    const username = ipv6Match[3] || undefined;
+    const password = ipv6Match[4] || undefined;
+    return {
+      id: generateId('proxy'),
+      name: `[${host}]:${port}`,
+      protocol: 'http',
+      host,
+      port,
+      username,
+      password,
+      source,
+      providerId,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // Format 3b: host:port:user:pass or host:port
   const parts = trimmed.split(':');
   if (parts.length === 2 || parts.length >= 4) {
     const host = parts[0].trim();

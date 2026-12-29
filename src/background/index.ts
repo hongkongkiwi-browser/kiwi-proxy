@@ -95,6 +95,7 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
     // Fallback to ipify
   }
 
+  const fallbackStart = Date.now();
   try {
     const resp = await fetch('https://api.ipify.org?format=json', {
       cache: 'no-store',
@@ -105,7 +106,7 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
     return {
       ok: true,
       ip: data.ip,
-      latencyMs: Date.now() - start,
+      latencyMs: Date.now() - fallbackStart,
     };
   } catch (err) {
     return {

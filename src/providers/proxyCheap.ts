@@ -171,6 +171,17 @@ export const proxyCheapProvider: ProxyProviderAdapter = {
         const rest = await Promise.allSettled(
           Array.from({ length: totalPages - 1 }, (_, i) => fetchProxyCheapPage(token, i + 2))
         );
+        const failed = rest.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        if (failed.length > 0) {
+          const reason = failed[0].reason;
+          const msg = reason instanceof Error ? reason.message : String(reason);
+          if (msg === 'UNAUTHORIZED') {
+            throw new Error('UNAUTHORIZED');
+          }
+          throw new Error(
+            `Incomplete Proxy-Cheap sync (${failed.length} of ${totalPages} pages failed): ${msg}`
+          );
+        }
         for (const r of rest) {
           if (r.status === 'fulfilled' && Array.isArray(r.value.data)) {
             items.push(...r.value.data);

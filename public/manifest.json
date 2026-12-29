@@ -2,11 +2,11 @@
   "manifest_version": 3,
   "name": "KiwiProxy — Open Proxy Manager",
   "short_name": "KiwiProxy",
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "minimum_chrome_version": "108",
   "description": "Open-source, Incognito-proof proxy manager with Proxy-Cheap auto-sync, custom & subscription proxies, Auto-Switch rules, PAC scripts, and WebRTC protection.",
   "incognito": "spanning",
   "permissions": [
-    "activeTab",
     "alarms",
     "cookies",
     "privacy",

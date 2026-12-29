@@ -142,25 +142,30 @@ export async function applyProxyState(state: AppState): Promise<void> {
   const override =
     rawOverride === 'inherit' || rawOverride === 'direct' || overrideProxy ? rawOverride : 'inherit';
 
-  // Clear stale scopes first so switching between regular / regular_only / incognito_persistent is clean
-  if (incognitoAllowed) {
+  const clearScope = async (scope: chrome.types.ChromeSettingScope): Promise<void> => {
     try {
-      await chrome.proxy.settings.clear({ scope: 'incognito_persistent' });
+      await chrome.proxy.settings.clear({ scope });
     } catch {
-      // ignore
+      // ignore unsupported/unavailable scope errors
     }
-  }
+  };
 
-  if (!primary.config) {
-    await chrome.proxy.settings.clear({ scope: 'regular' });
-  } else {
+  // Set active target scope before clearing unused scopes so switching proxies or scopes
+  // never creates a transient unproxied window.
+  if (primary.config) {
     const useRegularOnly =
       state.settings.proxyScope === 'regular_only' ||
       (incognitoAllowed && override !== 'inherit');
+    const targetScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular_only' : 'regular';
+    const unusedScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular' : 'regular_only';
     await chrome.proxy.settings.set({
       value: primary.config,
-      scope: useRegularOnly ? 'regular_only' : 'regular',
+      scope: targetScope,
     });
+    await clearScope(unusedScope);
+  } else {
+    await clearScope('regular');
+    await clearScope('regular_only');
   }
 
   // Apply explicit Incognito override if configured and extension has Incognito access
@@ -176,14 +181,22 @@ export async function applyProxyState(state: AppState): Promise<void> {
         scope: 'incognito_persistent',
       });
     }
+  } else if (incognitoAllowed) {
+    await clearScope('incognito_persistent');
   }
 
-  await applyWebRtcPolicy(primary.active && state.settings.webrtcProtection);
+  const hasActiveProxy = primary.active || (incognitoAllowed && Boolean(overrideProxy));
+  const title =
+    !primary.active && incognitoAllowed && overrideProxy
+      ? `KiwiProxy — Direct (Incognito: ${overrideProxy.name})`
+      : primary.title;
+
+  await applyWebRtcPolicy(hasActiveProxy && state.settings.webrtcProtection);
   await updateActionUi(
     primary.active,
     primary.badgeText,
     primary.badgeColor,
-    primary.title,
+    title,
     state.settings.showBadge
   );
 }

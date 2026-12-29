@@ -32,10 +32,13 @@ export function mergeProviderProxies(
   const oldProviderProxies = existingProxies.filter((p) => p.providerId === providerId);
 
   const byExternal = new Map<string, ProxyProfile>();
-  const byHostPort = new Map<string, ProxyProfile>();
+  const byHostPortUser = new Map<string, ProxyProfile>();
   for (const old of oldProviderProxies) {
     if (old.externalId) byExternal.set(old.externalId, old);
-    byHostPort.set(`${old.host}:${old.port}`, old);
+    const key = `${old.host}:${old.port}:${old.username ?? ''}`;
+    if (!byHostPortUser.has(key)) {
+      byHostPortUser.set(key, old);
+    }
   }
 
   let added = 0;
@@ -44,12 +47,16 @@ export function mergeProviderProxies(
   const mergedForProvider: ProxyProfile[] = [];
 
   for (const fresh of fetched) {
-    const match =
-      (fresh.externalId ? byExternal.get(fresh.externalId) : undefined) ??
-      byHostPort.get(`${fresh.host}:${fresh.port}`);
+    const hostPortUserKey = `${fresh.host}:${fresh.port}:${fresh.username ?? ''}`;
+    const externalMatch = fresh.externalId ? byExternal.get(fresh.externalId) : undefined;
+    const hostMatch = byHostPortUser.get(hostPortUserKey);
+    const candidate = externalMatch ?? hostMatch;
+    const match = candidate && !keptOldIds.has(candidate.id) ? candidate : undefined;
 
     if (match) {
       keptOldIds.add(match.id);
+      if (match.externalId) byExternal.delete(match.externalId);
+      byHostPortUser.delete(`${match.host}:${match.port}:${match.username ?? ''}`);
       updated += 1;
       mergedForProvider.push({
         ...fresh,

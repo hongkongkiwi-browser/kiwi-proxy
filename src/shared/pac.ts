@@ -30,6 +30,7 @@ function compileBypassCondition(pattern: string): string | null {
   const p = pattern.trim().toLowerCase();
   if (!p) return null;
   // IPv4 CIDR e.g. 192.168.0.0/16
+  // Guard with IPv4 literal check so isInNet() never triggers synchronous DNS resolution on domains.
   const cidr = p.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
   if (cidr) {
     const bits = Number(cidr[2]);
@@ -41,7 +42,7 @@ function compileBypassCondition(pattern: string): string | null {
         (maskNum >>> 8) & 255,
         maskNum & 255,
       ].join('.');
-      return `isInNet(host, ${escapeJsString(cidr[1])}, ${escapeJsString(mask)})`;
+      return `/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(host) && isInNet(host, ${escapeJsString(cidr[1])}, ${escapeJsString(mask)})`;
     }
   }
   if (p.includes('*')) {
@@ -102,12 +103,24 @@ export function compileAutoSwitchPac(
     const lower = entry.trim().toLowerCase();
     if (!lower) continue;
     if (lower.includes(':')) {
-      if (lower === '::1') {
+      const bare = lower.replace(/^\[|\]$/g, '');
+      if (bare === '::1') {
         lines.push('  if (host === "::1" || host === "[::1]") return "DIRECT";');
-      } else if (lower === 'fe80::/10') {
+      } else if (bare === 'fe80::/10') {
         lines.push('  if (host.startsWith("fe80:") || host.startsWith("[fe80:")) return "DIRECT";');
-      } else if (lower === 'fc00::/7') {
+      } else if (bare === 'fc00::/7') {
         lines.push('  if (/^\\[?f[cd][0-9a-f]{2}:/.test(host)) return "DIRECT";');
+      } else if (bare.includes('/') || bare.endsWith('::')) {
+        const prefix = bare.split('/')[0].replace(/::$/, ':');
+        if (prefix) {
+          lines.push(
+            `  if (host.replace(/^\\[|\\]$/g, "").startsWith(${escapeJsString(prefix)})) return "DIRECT";`
+          );
+        }
+      } else {
+        lines.push(
+          `  if (host === ${escapeJsString(bare)} || host === ${escapeJsString(`[${bare}]`)}) return "DIRECT";`
+        );
       }
       continue;
     }

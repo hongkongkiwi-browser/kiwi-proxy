@@ -20,6 +20,12 @@ let privateKeyPem;
 if (fs.existsSync(keyPath)) {
   privateKeyPem = fs.readFileSync(keyPath, 'utf8');
 } else {
+  if (process.env.REQUIRE_CRX_KEY === '1') {
+    console.error(
+      `ERROR: CRX signing key not found at ${keyPath}. Refusing to generate a random key when REQUIRE_CRX_KEY=1.`
+    );
+    process.exit(1);
+  }
   const { privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'der' },
@@ -55,6 +61,14 @@ const crxId = crypto.createHash('sha256').update(pubKeyDer).digest().subarray(0,
 const extId = Array.from(crxId)
   .map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 0x0f)))
   .join('');
+
+const expectedExtId = process.env.EXPECTED_EXT_ID?.trim();
+if (expectedExtId && extId !== expectedExtId) {
+  console.error(
+    `ERROR: Packed CRX extension ID (${extId}) does not match EXPECTED_EXT_ID (${expectedExtId}).`
+  );
+  process.exit(1);
+}
 
 const signedHeaderData = encodeBytesField(1, crxId);
 const zipBytes = fs.readFileSync(zipPath);

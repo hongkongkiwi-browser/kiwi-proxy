@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthChallenge } from '../../background/auth';
+import { applyProxyState } from '../../background/proxy';
 import { mergeProviderProxies } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { DEFAULT_STATE } from '../defaults';
@@ -23,6 +24,33 @@ describe('parsers', () => {
     expect(p4).toMatchObject({ protocol: 'http', host: '9.8.7.6', port: 4444, username: 'myuser', password: 'mypass' });
 
     expect(parseProxyLine('1.2.3.4:70000')).toBeNull();
+
+    const v6Url = parseProxyLine('http://alice:pw@[2001:db8::1]:8080');
+    expect(v6Url).toMatchObject({
+      protocol: 'http',
+      host: '2001:db8::1',
+      port: 8080,
+      username: 'alice',
+      password: 'pw',
+    });
+
+    const v6UserPass = parseProxyLine('alice:pw@[2001:db8::1]:8080');
+    expect(v6UserPass).toMatchObject({
+      protocol: 'http',
+      host: '2001:db8::1',
+      port: 8080,
+      username: 'alice',
+      password: 'pw',
+    });
+
+    const v6Bare = parseProxyLine('[2001:db8::1]:3128:u:p:extra');
+    expect(v6Bare).toMatchObject({
+      protocol: 'http',
+      host: '2001:db8::1',
+      port: 3128,
+      username: 'u',
+      password: 'p:extra',
+    });
   });
 
   it('parses cURL commands with -x and -U', () => {
@@ -136,6 +164,8 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     expect(pac).toContain('function FindProxyForURL(url, host)');
     expect(pac).toContain('dnsDomainIs(host, ".example.com")');
     expect(pac).toContain('PROXY 1.2.3.4:8080');
+    // Guard isInNet with IPv4 literal check so PAC never triggers synchronous DNS
+    expect(pac).toContain('/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(host) && isInNet(host, "192.168.0.0", "255.255.0.0")');
   });
 
   it('handles IPv6 proxies, IPv6 bypass ranges, and skips invalid regex rules', () => {
@@ -155,12 +185,14 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
         { id: 'r-ok', enabled: true, matchType: 'domain', pattern: 'Example.COM', targetId: 'p-v6' },
       ],
       [v6],
-      ['::1', 'fe80::/10', 'fc00::/7', 'LOCALHOST'],
+      ['::1', 'fe80::/10', 'fc00::/7', '2001:db8::1', '2001:db8::/32', 'LOCALHOST'],
       'direct'
     );
     expect(pac).toContain('PROXY [2001:db8::1]:8080');
     expect(pac).toContain('host === "::1" || host === "[::1]"');
     expect(pac).toContain('host.startsWith("fe80:")');
+    expect(pac).toContain('host === "2001:db8::1"');
+    expect(pac).toContain('host.replace(/^\\[|\\]$/g, "").startsWith("2001:db8:")');
     expect(pac).toContain('host === "localhost"');
     expect(pac).not.toContain('[unterminated');
     // Ensure compiled PAC is syntactically valid JavaScript
@@ -195,6 +227,35 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     expect(merged.updated).toBe(1);
   });
 
+  it('deduplicates shared gateway host:port proxies with distinct usernames cleanly', () => {
+    const base: ProxyProfile = {
+      id: 'sub-1',
+      name: 'US Session',
+      protocol: 'http',
+      host: 'gate.provider.com',
+      port: 8000,
+      username: 'user-us',
+      password: 'pw',
+      source: 'subscription',
+      providerId: 'sub-prov',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const existing: ProxyProfile[] = [
+      base,
+      { ...base, id: 'sub-2', name: 'UK Session', username: 'user-uk' },
+    ];
+    const fetched: ProxyProfile[] = [
+      { ...base, id: 'new-1', name: 'US Updated', username: 'user-us' },
+      { ...base, id: 'new-2', name: 'UK Updated', username: 'user-uk' },
+    ];
+    const merged = mergeProviderProxies(existing, 'sub-prov', fetched);
+    const ids = merged.proxies.map((p) => p.id);
+    expect(ids).toEqual(['sub-1', 'sub-2']);
+    expect(new Set(ids).size).toBe(2);
+    expect(merged.updated).toBe(2);
+  });
+
   it('exports and restores KiwiProxy and Proxy-Cheap backup payloads', () => {
     const backup = buildBackupPayload(DEFAULT_STATE);
     const restored = parseBackupJson(JSON.stringify(backup), DEFAULT_STATE);
@@ -207,5 +268,106 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     const imported = parseBackupJson(pcBackup, DEFAULT_STATE);
     expect(imported.proxies.some((p) => p.host === '8.8.4.4')).toBe(true);
     expect(imported.settings.bypassList).toContain('example.org');
+
+    // Dangling active proxy/PAC/incognitoOverride IDs are safely reset on restore
+    const stateWithActive = {
+      ...DEFAULT_STATE,
+      active: {
+        mode: 'proxy' as const,
+        proxyId: 'missing-proxy-id',
+        autoSwitchFallbackId: 'missing-fallback-id',
+      },
+      settings: {
+        ...DEFAULT_STATE.settings,
+        incognitoOverride: 'missing-incognito-id',
+      },
+    };
+    const sanitized = parseBackupJson(JSON.stringify(backup), stateWithActive);
+    expect(sanitized.active.mode).toBe('direct');
+    expect(sanitized.active.proxyId).toBeUndefined();
+    expect(sanitized.active.autoSwitchFallbackId).toBe('direct');
+    expect(sanitized.settings.incognitoOverride).toBe('inherit');
+  });
+});
+
+describe('applyProxyState scope & WebRTC transitions', () => {
+  const originalChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+
+  afterEach(() => {
+    (globalThis as unknown as { chrome?: unknown }).chrome = originalChrome;
+  });
+
+  it('sets active scopes before clearing unused ones and enables WebRTC for Incognito-only override', async () => {
+    const ops: string[] = [];
+    const webrtcCalls: Array<{ value: string }> = [];
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      extension: {
+        isAllowedIncognitoAccess: (cb: (allowed: boolean) => void) => cb(true),
+      },
+      proxy: {
+        settings: {
+          clear: vi.fn(async (details: { scope?: string }) => {
+            ops.push(`clear:${details.scope}`);
+          }),
+          set: vi.fn(async (details: { scope?: string; value?: unknown }) => {
+            ops.push(`set:${details.scope}`);
+          }),
+        },
+      },
+      privacy: {
+        network: {
+          webRTCIPHandlingPolicy: {
+            set: vi.fn(async (details: { value: string }) => {
+              webrtcCalls.push(details);
+            }),
+          },
+        },
+      },
+      action: {
+        setIcon: vi.fn(async () => undefined),
+        setBadgeText: vi.fn(async () => undefined),
+        setBadgeBackgroundColor: vi.fn(async () => undefined),
+        setTitle: vi.fn(async () => undefined),
+      },
+    };
+
+    const p: ProxyProfile = {
+      id: 'inc-proxy',
+      name: 'Incognito Only',
+      protocol: 'http',
+      host: '10.0.0.5',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    await applyProxyState({
+      ...DEFAULT_STATE,
+      proxies: [p],
+      active: { mode: 'direct' },
+      settings: {
+        ...DEFAULT_STATE.settings,
+        incognitoOverride: 'inc-proxy',
+        webrtcProtection: true,
+      },
+    });
+
+    expect(ops).toEqual(['clear:regular', 'clear:regular_only', 'set:incognito_persistent']);
+    expect(webrtcCalls).toEqual([{ value: 'disable_non_proxied_udp' }]);
+
+    ops.length = 0;
+    await applyProxyState({
+      ...DEFAULT_STATE,
+      proxies: [p],
+      active: { mode: 'proxy', proxyId: 'inc-proxy' },
+      settings: {
+        ...DEFAULT_STATE.settings,
+        proxyScope: 'regular_only',
+        incognitoOverride: 'inherit',
+      },
+    });
+    expect(ops).toEqual(['set:regular_only', 'clear:regular', 'clear:incognito_persistent']);
   });
 });

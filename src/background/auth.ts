@@ -102,6 +102,24 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
         let response: AuthCallbackResponse = {};
         try {
           const state = await getState();
+          let preferredProxyId = state.active.proxyId;
+          const override = state.settings.incognitoOverride;
+          if (
+            override &&
+            override !== 'inherit' &&
+            override !== 'direct' &&
+            typeof details.tabId === 'number' &&
+            details.tabId >= 0
+          ) {
+            try {
+              const tab = await chrome.tabs.get(details.tabId);
+              if (tab?.incognito) {
+                preferredProxyId = override;
+              }
+            } catch {
+              // Tab may have closed or be non-tab request; fall back to primary activeProxyId
+            }
+          }
           response = resolveAuthChallenge(
             {
               requestId: details.requestId,
@@ -109,7 +127,7 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
               challenger: details.challenger,
             },
             state.proxies,
-            state.active.proxyId,
+            preferredProxyId,
             pendingAttempts
           );
         } catch (err) {

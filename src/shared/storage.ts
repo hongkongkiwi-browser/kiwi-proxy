@@ -6,7 +6,7 @@ import {
 } from './defaults';
 import type { AppState, BackupPayload, ProxyProfile } from './types';
 
-const STORAGE_KEY = 'kiwi_proxy_state_v1';
+export const STORAGE_KEY = 'kiwi_proxy_state_v1';
 
 export async function loadState(): Promise<AppState> {
   const raw = await chrome.storage.local.get(STORAGE_KEY);
@@ -75,18 +75,51 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
         })
       : current.providers;
 
+    const nextProxies = [...providerProxies, ...importedManual];
+    const nextPacScripts = Array.isArray(payload.pacScripts) ? payload.pacScripts : current.pacScripts;
+    const proxyIds = new Set(nextProxies.map((p) => p.id));
+    const pacIds = new Set(nextPacScripts.map((p) => p.id));
+
+    const nextActive = { ...current.active };
+    if (nextActive.mode === 'proxy' && (!nextActive.proxyId || !proxyIds.has(nextActive.proxyId))) {
+      nextActive.mode = 'direct';
+      nextActive.proxyId = undefined;
+    }
+    if (nextActive.mode === 'pac' && (!nextActive.pacId || !pacIds.has(nextActive.pacId))) {
+      nextActive.mode = 'direct';
+      nextActive.pacId = undefined;
+    }
+    if (
+      nextActive.autoSwitchFallbackId &&
+      nextActive.autoSwitchFallbackId !== 'direct' &&
+      !proxyIds.has(nextActive.autoSwitchFallbackId)
+    ) {
+      nextActive.autoSwitchFallbackId = 'direct';
+    }
+
+    const nextSettings = {
+      ...current.settings,
+      ...(payload.settings ?? {}),
+    };
+    if (
+      nextSettings.incognitoOverride &&
+      nextSettings.incognitoOverride !== 'inherit' &&
+      nextSettings.incognitoOverride !== 'direct' &&
+      !proxyIds.has(nextSettings.incognitoOverride)
+    ) {
+      nextSettings.incognitoOverride = 'inherit';
+    }
+
     return {
       ...current,
-      proxies: [...providerProxies, ...importedManual],
-      pacScripts: Array.isArray(payload.pacScripts) ? payload.pacScripts : current.pacScripts,
+      proxies: nextProxies,
+      pacScripts: nextPacScripts,
       autoSwitchRules: Array.isArray(payload.autoSwitchRules)
         ? payload.autoSwitchRules
         : current.autoSwitchRules,
       providers: mergedProviders,
-      settings: {
-        ...current.settings,
-        ...(payload.settings ?? {}),
-      },
+      active: nextActive,
+      settings: nextSettings,
     };
   }
 

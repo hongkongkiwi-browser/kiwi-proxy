@@ -17,6 +17,23 @@ export const subscriptionProvider: ProxyProviderAdapter = {
     }
 
     try {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        return {
+          authenticated: false,
+          proxies: [],
+          error: 'Subscription URL must start with http:// or https://',
+        };
+      }
+    } catch {
+      return {
+        authenticated: false,
+        proxies: [],
+        error: 'Subscription URL is invalid',
+      };
+    }
+
+    try {
       const headers: Record<string, string> = {
         Accept: 'application/json, text/plain, */*',
         ...(account.subscriptionHeaders ?? {}),

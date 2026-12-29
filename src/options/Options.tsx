@@ -26,6 +26,7 @@ import {
 import { compileAutoSwitchPac } from '../shared/pac';
 import { parseBulkProxies, parseCurlCommand } from '../shared/parsers';
 import { sendRuntimeMessage } from '../shared/runtime';
+import { STORAGE_KEY } from '../shared/storage';
 import type {
   AppState,
   AutoSwitchRule,
@@ -74,6 +75,10 @@ export function Options(): React.ReactElement {
 
   // Bypass textarea state
   const [bypassText, setBypassText] = useState('');
+  const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
+  const [providerDrafts, setProviderDrafts] = useState<
+    Record<string, { autoSyncMinutes: string; token: string }>
+  >({});
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -88,7 +93,24 @@ export function Options(): React.ReactElement {
         setBypassText(r.state.settings.bypassList.join('\n'));
       }
     });
+    if (chrome.extension?.isAllowedIncognitoAccess) {
+      chrome.extension.isAllowedIncognitoAccess((allowed) => {
+        setIncognitoAllowed(Boolean(allowed));
+      });
+    }
+    const handleStorageChange = (
+      changes: { [key: string]: chrome.storage.StorageChange },
+      areaName: string
+    ) => {
+      if (areaName === 'local' && changes[STORAGE_KEY]?.newValue) {
+        const nextState = changes[STORAGE_KEY].newValue as AppState;
+        setState(nextState);
+        setBypassText(nextState.settings.bypassList.join('\n'));
+      }
+    };
+    chrome.storage.onChanged.addListener(handleStorageChange);
     return () => {
+      chrome.storage.onChanged.removeListener(handleStorageChange);
       if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -227,15 +249,27 @@ export function Options(): React.ReactElement {
   };
 
   const addSubscriptionProvider = async () => {
-    if (!newSubName.trim() || !newSubUrl.trim()) {
+    const name = newSubName.trim();
+    const url = newSubUrl.trim();
+    if (!name || !url) {
       notify('Name and Subscription URL are required');
+      return;
+    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        notify('Subscription URL must start with http:// or https://');
+        return;
+      }
+    } catch {
+      notify('Subscription URL is not a valid URL');
       return;
     }
     const provider: ProviderAccount = {
       id: generateId('sub'),
       type: 'subscription',
-      name: newSubName.trim(),
-      subscriptionUrl: newSubUrl.trim(),
+      name,
+      subscriptionUrl: url,
       token: newSubToken.trim() || undefined,
       enabled: true,
       autoSyncMinutes: Math.max(5, Number(newSubMinutes) || 30),
@@ -547,6 +581,21 @@ export function Options(): React.ReactElement {
                     />
                   </div>
                 </div>
+                {(editingProxy.protocol === 'socks5' || editingProxy.protocol === 'socks4') &&
+                  Boolean(editingProxy.username?.trim()) && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: '#fbbf24',
+                        marginBottom: 10,
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      Note: Chromium does not support username/password authentication for SOCKS
+                      proxies via <code>webRequest.onAuthRequired</code>. Use HTTP/HTTPS or
+                      IP-whitelisted SOCKS5 instead.
+                    </div>
+                  )}
                 <div className="field">
                   <label>Note (optional)</label>
                   <input
@@ -746,13 +795,33 @@ export function Options(): React.ReactElement {
                       className="input"
                       type="number"
                       min={5}
-                      value={prov.autoSyncMinutes}
-                      onChange={(e) =>
-                        void updateProvider({
-                          ...prov,
-                          autoSyncMinutes: Math.max(5, Number(e.target.value) || 15),
-                        })
+                      value={
+                        providerDrafts[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes)
                       }
+                      onChange={(e) =>
+                        setProviderDrafts((prev) => ({
+                          ...prev,
+                          [prov.id]: {
+                            autoSyncMinutes: e.target.value,
+                            token: prev[prov.id]?.token ?? prov.token ?? '',
+                          },
+                        }))
+                      }
+                      onBlur={() => {
+                        const draft = providerDrafts[prov.id];
+                        if (!draft) return;
+                        const nextMinutes = Math.max(
+                          5,
+                          Math.floor(Number(draft.autoSyncMinutes)) || 15
+                        );
+                        setProviderDrafts((prev) => ({
+                          ...prev,
+                          [prov.id]: { ...draft, autoSyncMinutes: String(nextMinutes) },
+                        }));
+                        if (nextMinutes !== prov.autoSyncMinutes) {
+                          void updateProvider({ ...prov, autoSyncMinutes: nextMinutes });
+                        }
+                      }}
                     />
                   </div>
                   <div className="field">
@@ -761,10 +830,25 @@ export function Options(): React.ReactElement {
                       className="input"
                       type="password"
                       placeholder="Leave blank to use browser session cookie"
-                      value={prov.token ?? ''}
+                      value={providerDrafts[prov.id]?.token ?? prov.token ?? ''}
                       onChange={(e) =>
-                        void updateProvider({ ...prov, token: e.target.value || undefined })
+                        setProviderDrafts((prev) => ({
+                          ...prev,
+                          [prov.id]: {
+                            autoSyncMinutes:
+                              prev[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes),
+                            token: e.target.value,
+                          },
+                        }))
                       }
+                      onBlur={() => {
+                        const draft = providerDrafts[prov.id];
+                        if (!draft) return;
+                        const nextToken = draft.token.trim() || undefined;
+                        if (nextToken !== (prov.token || undefined)) {
+                          void updateProvider({ ...prov, token: nextToken });
+                        }
+                      }}
                     />
                   </div>
                 </div>
@@ -856,6 +940,8 @@ export function Options(): React.ReactElement {
                       active: {
                         ...state.active,
                         mode: 'auto-switch',
+                        proxyId: undefined,
+                        pacId: undefined,
                         autoSwitchFallbackId: state.active.autoSwitchFallbackId || 'direct',
                       },
                     });
@@ -1131,8 +1217,18 @@ export function Options(): React.ReactElement {
                                   const r = await sendRuntimeMessage({
                                     type: 'SET_ACTIVE',
                                     active: isAct
-                                      ? { ...state.active, mode: 'direct', pacId: undefined }
-                                      : { ...state.active, mode: 'pac', pacId: pac.id },
+                                      ? {
+                                          ...state.active,
+                                          mode: 'direct',
+                                          proxyId: undefined,
+                                          pacId: undefined,
+                                        }
+                                      : {
+                                          ...state.active,
+                                          mode: 'pac',
+                                          proxyId: undefined,
+                                          pacId: pac.id,
+                                        },
                                   });
                                   if (r.state) setState(r.state);
                                 }}
@@ -1261,6 +1357,14 @@ export function Options(): React.ReactElement {
                   </select>
                 </div>
               </div>
+
+              {incognitoAllowed === false && (
+                <div style={{ fontSize: 12, color: '#fbbf24', marginBottom: 8 }}>
+                  Incognito access is currently disabled in Chrome. Enable &ldquo;Allow in
+                  Incognito&rdquo; on <code>chrome://extensions</code> for Incognito proxy settings
+                  and overrides to take effect.
+                </div>
+              )}
 
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
                 <input
