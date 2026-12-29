@@ -99,7 +99,7 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
       const obj = item as Record<string, unknown>;
       const host = String(obj.host ?? '').trim();
       const port = Number(obj.port);
-      if (!host || !Number.isFinite(port) || port <= 0) continue;
+      if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) continue;
       const protoRaw = String(obj.protocol ?? 'http').toLowerCase();
       const protocol =
         protoRaw === 'https' || protoRaw === 'socks4' || protoRaw === 'socks5' || protoRaw === 'quic'

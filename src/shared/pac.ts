@@ -18,7 +18,8 @@ function protocolToPacDirective(protocol: ProxyProtocol): string {
 
 export function proxyToPacString(proxy?: ProxyProfile | null): string {
   if (!proxy) return 'DIRECT';
-  return `${protocolToPacDirective(proxy.protocol)} ${proxy.host}:${proxy.port}`;
+  const host = proxy.host.includes(':') && !proxy.host.startsWith('[') ? `[${proxy.host}]` : proxy.host;
+  return `${protocolToPacDirective(proxy.protocol)} ${host}:${proxy.port}`;
 }
 
 function escapeJsString(str: string): string {
@@ -26,7 +27,7 @@ function escapeJsString(str: string): string {
 }
 
 function compileBypassCondition(pattern: string): string | null {
-  const p = pattern.trim();
+  const p = pattern.trim().toLowerCase();
   if (!p) return null;
   // IPv4 CIDR e.g. 192.168.0.0/16
   const cidr = p.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
@@ -55,17 +56,24 @@ function compileRuleCondition(rule: AutoSwitchRule): string | null {
 
   switch (rule.matchType) {
     case 'exact':
-      return `host === ${escapeJsString(pattern)}`;
+      return `host === ${escapeJsString(pattern.toLowerCase())}`;
     case 'domain': {
-      const clean = pattern.replace(/^\*\./, '').replace(/^\./, '');
+      const clean = pattern.toLowerCase().replace(/^\*\./, '').replace(/^\./, '');
       return `host === ${escapeJsString(clean)} || dnsDomainIs(host, ${escapeJsString('.' + clean)})`;
     }
     case 'wildcard': {
       // Match against host if no slash/scheme, else against full url
-      const target = pattern.includes('/') || pattern.includes('://') ? 'url' : 'host';
-      return `shExpMatch(${target}, ${escapeJsString(pattern)})`;
+      const isUrlPattern = pattern.includes('/') || pattern.includes('://');
+      const target = isUrlPattern ? 'url' : 'host';
+      const normalized = isUrlPattern ? pattern : pattern.toLowerCase();
+      return `shExpMatch(${target}, ${escapeJsString(normalized)})`;
     }
     case 'regex':
+      try {
+        new RegExp(pattern, 'i');
+      } catch {
+        return null;
+      }
       return `new RegExp(${escapeJsString(pattern)}, 'i').test(url)`;
     default:
       return null;
@@ -89,15 +97,21 @@ export function compileAutoSwitchPac(
     '  if (isPlainHostName(host)) return "DIRECT";',
   ];
 
-  // Bypass list first (skip IPv6 literals gracefully since PAC isInNet is IPv4)
+  // Bypass list first (handle common IPv6 literals/ranges gracefully since PAC isInNet is IPv4)
   for (const entry of bypassList) {
-    if (entry.includes(':')) {
-      if (entry === '::1') {
+    const lower = entry.trim().toLowerCase();
+    if (!lower) continue;
+    if (lower.includes(':')) {
+      if (lower === '::1') {
         lines.push('  if (host === "::1" || host === "[::1]") return "DIRECT";');
+      } else if (lower === 'fe80::/10') {
+        lines.push('  if (host.startsWith("fe80:") || host.startsWith("[fe80:")) return "DIRECT";');
+      } else if (lower === 'fc00::/7') {
+        lines.push('  if (/^\\[?f[cd][0-9a-f]{2}:/.test(host)) return "DIRECT";');
       }
       continue;
     }
-    const cond = compileBypassCondition(entry);
+    const cond = compileBypassCondition(lower);
     if (cond) {
       lines.push(`  if (${cond}) return "DIRECT";`);
     }

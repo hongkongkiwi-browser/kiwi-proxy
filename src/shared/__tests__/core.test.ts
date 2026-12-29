@@ -18,6 +18,11 @@ describe('parsers', () => {
 
     const p3 = parseProxyLine('5.6.7.8:3128:user1:pass:with:colon');
     expect(p3).toMatchObject({ host: '5.6.7.8', port: 3128, username: 'user1', password: 'pass:with:colon' });
+
+    const p4 = parseProxyLine('9.8.7.6:4444@myuser:mypass');
+    expect(p4).toMatchObject({ protocol: 'http', host: '9.8.7.6', port: 4444, username: 'myuser', password: 'mypass' });
+
+    expect(parseProxyLine('1.2.3.4:70000')).toBeNull();
   });
 
   it('parses cURL commands with -x and -U', () => {
@@ -28,7 +33,12 @@ describe('parsers', () => {
   it('parses bulk JSON and line-based lists', () => {
     const list = parseBulkProxies('1.1.1.1:8080\n2.2.2.2:9090:u:p');
     expect(list).toHaveLength(2);
-    const jsonList = parseBulkProxies(JSON.stringify([{ host: '3.3.3.3', port: 3128, protocol: 'https' }]));
+    const jsonList = parseBulkProxies(
+      JSON.stringify([
+        { host: '3.3.3.3', port: 3128, protocol: 'https' },
+        { host: '4.4.4.4', port: 70000, protocol: 'http' },
+      ])
+    );
     expect(jsonList).toHaveLength(1);
     expect(jsonList[0].protocol).toBe('https');
   });
@@ -86,6 +96,23 @@ describe('Incognito-safe auth resolver', () => {
       )
     ).toEqual({});
   });
+
+  it('normalizes IPv6 brackets when matching proxy host', () => {
+    const ipv6Proxy: ProxyProfile = {
+      ...proxy,
+      id: 'p-v6',
+      host: '2001:db8::1',
+      port: 8080,
+    };
+    const pending = new Map<string, number>();
+    const res = resolveAuthChallenge(
+      { requestId: 'req-v6', isProxy: true, challenger: { host: '[2001:db8::1]', port: 8080 } },
+      [ipv6Proxy],
+      'p-v6',
+      pending
+    );
+    expect(res).toEqual({ authCredentials: { username: 'u1', password: 'pw1' } });
+  });
 });
 
 describe('PAC compiler & Proxy-Cheap mapping', () => {
@@ -109,6 +136,35 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     expect(pac).toContain('function FindProxyForURL(url, host)');
     expect(pac).toContain('dnsDomainIs(host, ".example.com")');
     expect(pac).toContain('PROXY 1.2.3.4:8080');
+  });
+
+  it('handles IPv6 proxies, IPv6 bypass ranges, and skips invalid regex rules', () => {
+    const v6: ProxyProfile = {
+      id: 'p-v6',
+      name: 'IPv6',
+      protocol: 'http',
+      host: '2001:db8::1',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const pac = compileAutoSwitchPac(
+      [
+        { id: 'r-bad', enabled: true, matchType: 'regex', pattern: '[unterminated', targetId: 'p-v6' },
+        { id: 'r-ok', enabled: true, matchType: 'domain', pattern: 'Example.COM', targetId: 'p-v6' },
+      ],
+      [v6],
+      ['::1', 'fe80::/10', 'fc00::/7', 'LOCALHOST'],
+      'direct'
+    );
+    expect(pac).toContain('PROXY [2001:db8::1]:8080');
+    expect(pac).toContain('host === "::1" || host === "[::1]"');
+    expect(pac).toContain('host.startsWith("fe80:")');
+    expect(pac).toContain('host === "localhost"');
+    expect(pac).not.toContain('[unterminated');
+    // Ensure compiled PAC is syntactically valid JavaScript
+    expect(() => new Function(pac)).not.toThrow();
   });
 
   it('maps Proxy-Cheap API item and preserves favorites on re-sync', () => {

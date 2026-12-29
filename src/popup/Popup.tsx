@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ExternalLink,
   Globe,
@@ -27,6 +27,7 @@ export function Popup(): React.ReactElement {
   const [ipInfo, setIpInfo] = useState<IpCheckResult | null>(null);
   const [currentHost, setCurrentHost] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     void sendRuntimeMessage({ type: 'GET_STATE' }).then((r) => {
@@ -35,6 +36,9 @@ export function Popup(): React.ReactElement {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       setCurrentHost(extractHostname(tabs[0]?.url));
     });
+    return () => {
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    };
   }, []);
 
   const activeProxy = useMemo(() => {
@@ -78,7 +82,8 @@ export function Popup(): React.ReactElement {
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 2600);
+    if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2600);
   };
 
   const setDirect = async () => {
@@ -139,11 +144,22 @@ export function Popup(): React.ReactElement {
     const r = await sendRuntimeMessage({ type: 'SYNC_ALL_PROVIDERS' });
     setSyncing(false);
     if (r.state) setState(r.state);
-    const first = r.results?.[0];
-    if (first?.ok) {
-      showNotice(`Synced ${first.total} proxies (+${first.added} new)`);
-    } else if (first?.error) {
-      showNotice(first.error);
+    const results = r.results ?? [];
+    if (results.length === 0) {
+      showNotice('No enabled providers to sync');
+      return;
+    }
+    const succeeded = results.filter((res) => res.ok);
+    const failed = results.filter((res) => !res.ok);
+    if (succeeded.length > 0 && failed.length === 0) {
+      const total = succeeded.reduce((sum, res) => sum + res.total, 0);
+      const added = succeeded.reduce((sum, res) => sum + res.added, 0);
+      showNotice(`Synced ${total} proxies (+${added} new)`);
+    } else if (succeeded.length > 0 && failed.length > 0) {
+      const total = succeeded.reduce((sum, res) => sum + res.total, 0);
+      showNotice(`Synced ${total} proxies (${failed.length} provider error)`);
+    } else if (failed[0]?.error) {
+      showNotice(failed[0].error);
     }
   };
 
@@ -257,7 +273,7 @@ export function Popup(): React.ReactElement {
       {/* Proxy-Cheap Account Bar */}
       {pcProvider && (
         <div className="quick-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }} title={pcProvider.lastError || undefined}>
             <span className={`pill ${pcProvider.authenticated ? 'pill-green' : 'pill-amber'}`}>
               {pcProvider.authenticated ? 'Proxy-Cheap' : 'Not Logged In'}
             </span>

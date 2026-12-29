@@ -146,10 +146,22 @@ export async function syncSingleProvider(
       : p
   );
 
-  // If active proxy was removed, cleanly disconnect so user isn't stuck on a dead proxy
+  // If active proxy or fallback/override was removed, cleanly disconnect/reset so user isn't stuck on a dead proxy
   let nextActive = state.active;
   if (nextActive.mode === 'proxy' && nextActive.proxyId && merged.removedIds.has(nextActive.proxyId)) {
     nextActive = { ...nextActive, mode: 'direct', proxyId: undefined };
+  }
+  if (nextActive.autoSwitchFallbackId && merged.removedIds.has(nextActive.autoSwitchFallbackId)) {
+    nextActive = { ...nextActive, autoSwitchFallbackId: 'direct' };
+  }
+
+  let nextSettings = state.settings;
+  if (
+    nextSettings.incognitoOverride !== 'inherit' &&
+    nextSettings.incognitoOverride !== 'direct' &&
+    merged.removedIds.has(nextSettings.incognitoOverride)
+  ) {
+    nextSettings = { ...nextSettings, incognitoOverride: 'inherit' };
   }
 
   return {
@@ -158,6 +170,7 @@ export async function syncSingleProvider(
       proxies: merged.proxies,
       providers: updatedProviders,
       active: nextActive,
+      settings: nextSettings,
     },
     result: {
       providerId,

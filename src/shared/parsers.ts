@@ -53,13 +53,13 @@ export function parseProxyLine(
     }
   }
 
-  // Format 2: user:pass@host:port
+  // Format 2: user:pass@host:port or host:port@user:pass
   if (trimmed.includes('@')) {
     const atIdx = trimmed.lastIndexOf('@');
     const left = trimmed.slice(0, atIdx);
     const right = trimmed.slice(atIdx + 1);
 
-    // Check if right is host:port
+    // Check if right is host:port (user:pass@host:port)
     const rightMatch = right.match(/^([^:]+):(\d{1,5})$/);
     if (rightMatch) {
       const port = Number(rightMatch[2]);
@@ -72,6 +72,30 @@ export function parseProxyLine(
           name: `${rightMatch[1]}:${port}`,
           protocol: 'http',
           host: rightMatch[1],
+          port,
+          username: username || undefined,
+          password: password || undefined,
+          source,
+          providerId,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+    }
+
+    // Check if left is host:port (host:port@user:pass)
+    const leftMatch = left.match(/^([^:]+):(\d{1,5})$/);
+    if (leftMatch) {
+      const port = Number(leftMatch[2]);
+      if (port > 0 && port <= 65535) {
+        const colonIdx = right.indexOf(':');
+        const username = colonIdx >= 0 ? right.slice(0, colonIdx) : right;
+        const password = colonIdx >= 0 ? right.slice(colonIdx + 1) : undefined;
+        return {
+          id: generateId('proxy'),
+          name: `${leftMatch[1]}:${port}`,
+          protocol: 'http',
+          host: leftMatch[1],
           port,
           username: username || undefined,
           password: password || undefined,
@@ -170,7 +194,7 @@ export function parseBulkProxies(
         const obj = item as Record<string, unknown>;
         const host = String(obj.host ?? obj.ip ?? obj.proxy_address ?? '').trim();
         const port = Number(obj.port ?? obj.httpPort ?? obj.ports);
-        if (!host || !Number.isFinite(port) || port <= 0) continue;
+        if (!host || !Number.isFinite(port) || port <= 0 || port > 65535) continue;
         out.push({
           id: generateId('proxy'),
           name: String(obj.name ?? obj.title ?? obj.label ?? `${host}:${port}`),

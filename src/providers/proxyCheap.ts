@@ -135,6 +135,7 @@ async function fetchProxyCheapPage(
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(15000),
   });
 
   if (resp.status === 401 || resp.status === 403) {

@@ -27,7 +27,11 @@ export const subscriptionProvider: ProxyProviderAdapter = {
           : `Bearer ${account.token.trim()}`;
       }
 
-      const resp = await fetch(url, { method: 'GET', headers });
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(15000),
+      });
       if (resp.status === 401 || resp.status === 403) {
         return {
           authenticated: false,

@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Cloud,
   Download,
   ExternalLink,
@@ -40,6 +42,7 @@ export function Options(): React.ReactElement {
   const [state, setState] = useState<AppState | null>(null);
   const [section, setSection] = useState<Section>('proxies');
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
   // Proxy form state
@@ -61,6 +64,7 @@ export function Options(): React.ReactElement {
   const [showPacPreview, setShowPacPreview] = useState(false);
 
   // PAC script form state
+  const [editingPacId, setEditingPacId] = useState<string | null>(null);
   const [pacName, setPacName] = useState('');
   const [pacMode, setPacMode] = useState<'inline' | 'url'>('inline');
   const [pacUrl, setPacUrl] = useState('');
@@ -73,7 +77,8 @@ export function Options(): React.ReactElement {
 
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
   };
 
   useEffect(() => {
@@ -83,6 +88,9 @@ export function Options(): React.ReactElement {
         setBypassText(r.state.settings.bypassList.join('\n'));
       }
     });
+    return () => {
+      if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   const filteredProxies = useMemo(() => {
@@ -114,17 +122,22 @@ export function Options(): React.ReactElement {
 
   // --- Proxy Actions ---
   const saveProxy = async () => {
-    if (!editingProxy?.host || !editingProxy.port) {
+    if (!editingProxy?.host?.trim() || !editingProxy?.port) {
       notify('Host and port are required');
+      return;
+    }
+    const portNum = Number(editingProxy.port);
+    if (!Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+      notify('Port must be a valid number between 1 and 65535');
       return;
     }
     const now = new Date().toISOString();
     const profile: ProxyProfile = {
       id: editingProxy.id || generateId('proxy'),
-      name: editingProxy.name?.trim() || `${editingProxy.host}:${editingProxy.port}`,
+      name: editingProxy.name?.trim() || `${editingProxy.host.trim()}:${portNum}`,
       protocol: (editingProxy.protocol as ProxyProtocol) || 'http',
       host: editingProxy.host.trim(),
-      port: Number(editingProxy.port),
+      port: portNum,
       username: editingProxy.username?.trim() || undefined,
       password: editingProxy.password || undefined,
       countryCode: editingProxy.countryCode?.trim().toUpperCase() || undefined,
@@ -248,11 +261,20 @@ export function Options(): React.ReactElement {
 
   // --- Auto-Switch Actions ---
   const addRule = async () => {
-    if (!rulePattern.trim()) return;
+    const pattern = rulePattern.trim();
+    if (!pattern) return;
+    if (ruleType === 'regex') {
+      try {
+        new RegExp(pattern, 'i');
+      } catch {
+        notify('Invalid regular expression pattern');
+        return;
+      }
+    }
     const rule: AutoSwitchRule = {
       id: generateId('rule'),
       enabled: true,
-      pattern: rulePattern.trim(),
+      pattern,
       matchType: ruleType,
       targetId: ruleTarget,
     };
@@ -269,14 +291,33 @@ export function Options(): React.ReactElement {
     if (r.state) setState(r.state);
   };
 
+  const moveRule = (index: number, delta: -1 | 1) => {
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= state.autoSwitchRules.length) return;
+    const next = [...state.autoSwitchRules];
+    const [item] = next.splice(index, 1);
+    next.splice(nextIndex, 0, item);
+    void updateRules(next);
+  };
+
   // --- PAC Actions ---
   const savePac = async () => {
     if (!pacName.trim()) {
       notify('PAC name is required');
       return;
     }
+    if (pacMode === 'url') {
+      const trimmedUrl = pacUrl.trim();
+      if (!/^https?:\/\/.+/i.test(trimmedUrl)) {
+        notify('Valid http:// or https:// PAC URL is required');
+        return;
+      }
+    } else if (!pacCode.trim()) {
+      notify('PAC script source code is required');
+      return;
+    }
     const pac: PacScript = {
-      id: generateId('pac'),
+      id: editingPacId || generateId('pac'),
       name: pacName.trim(),
       mode: pacMode,
       url: pacMode === 'url' ? pacUrl.trim() : undefined,
@@ -286,8 +327,10 @@ export function Options(): React.ReactElement {
     const r = await sendRuntimeMessage({ type: 'SAVE_PAC', pac });
     if (r.state) {
       setState(r.state);
+      setEditingPacId(null);
       setPacName('');
       setPacUrl('');
+      setPacCode('function FindProxyForURL(url, host) {\n  return "DIRECT";\n}');
       notify(`Saved PAC script ${pac.name}`);
     }
   };
@@ -337,7 +380,8 @@ export function Options(): React.ReactElement {
   };
 
   const importBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
@@ -350,6 +394,7 @@ export function Options(): React.ReactElement {
       } else {
         notify(r.error || 'Invalid backup file');
       }
+      input.value = '';
     };
     reader.readAsText(file);
   };
@@ -501,6 +546,15 @@ export function Options(): React.ReactElement {
                       }
                     />
                   </div>
+                </div>
+                <div className="field">
+                  <label>Note (optional)</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. Residential US East, Work VPN"
+                    value={editingProxy.note ?? ''}
+                    onChange={(e) => setEditingProxy({ ...editingProxy, note: e.target.value })}
+                  />
                 </div>
                 <button className="btn btn-primary" onClick={() => void saveProxy()}>
                   Save Proxy
@@ -714,6 +768,16 @@ export function Options(): React.ReactElement {
                     />
                   </div>
                 </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={prov.enabled}
+                    onChange={(e) =>
+                      void updateProvider({ ...prov, enabled: e.target.checked })
+                    }
+                  />
+                  <span>Enable automatic background sync for this provider</span>
+                </label>
               </div>
             ))}
 
@@ -888,7 +952,7 @@ export function Options(): React.ReactElement {
                     </tr>
                   </thead>
                   <tbody>
-                    {state.autoSwitchRules.map((rule) => {
+                    {state.autoSwitchRules.map((rule, idx) => {
                       const targetProxy = state.proxies.find((p) => p.id === rule.targetId);
                       return (
                         <tr key={rule.id}>
@@ -918,6 +982,22 @@ export function Options(): React.ReactElement {
                           </td>
                           <td>
                             <div className="row-actions">
+                              <button
+                                className="btn btn-sm"
+                                disabled={idx === 0}
+                                title="Move rule up"
+                                onClick={() => moveRule(idx, -1)}
+                              >
+                                <ArrowUp size={12} />
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                disabled={idx === state.autoSwitchRules.length - 1}
+                                title="Move rule down"
+                                onClick={() => moveRule(idx, 1)}
+                              >
+                                <ArrowDown size={12} />
+                              </button>
                               <button
                                 className="btn btn-sm btn-danger"
                                 onClick={() =>
@@ -1001,9 +1081,25 @@ export function Options(): React.ReactElement {
                   />
                 </div>
               )}
-              <button className="btn btn-primary" onClick={() => void savePac()}>
-                <Plus size={14} /> Save PAC Script
-              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-primary" onClick={() => void savePac()}>
+                  <Plus size={14} /> {editingPacId ? 'Update PAC Script' : 'Save PAC Script'}
+                </button>
+                {editingPacId && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setEditingPacId(null);
+                      setPacName('');
+                      setPacMode('inline');
+                      setPacUrl('');
+                      setPacCode('function FindProxyForURL(url, host) {\n  return "DIRECT";\n}');
+                    }}
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="card">
@@ -1042,6 +1138,18 @@ export function Options(): React.ReactElement {
                                 }}
                               >
                                 {isAct ? 'Deactivate' : 'Activate'}
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setEditingPacId(pac.id);
+                                  setPacName(pac.name);
+                                  setPacMode(pac.mode);
+                                  setPacUrl(pac.url ?? '');
+                                  setPacCode(pac.code ?? '');
+                                }}
+                              >
+                                Edit
                               </button>
                               <button
                                 className="btn btn-sm btn-danger"
@@ -1185,6 +1293,28 @@ export function Options(): React.ReactElement {
                   }}
                 />
                 <span>Show active proxy badge on toolbar icon</span>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={state.settings.autoSyncEnabled}
+                  onChange={async (e) => {
+                    const r = await sendRuntimeMessage({
+                      type: 'SAVE_SETTINGS',
+                      settings: { autoSyncEnabled: e.target.checked },
+                    });
+                    if (r.state) {
+                      setState(r.state);
+                      notify(
+                        e.target.checked
+                          ? 'Background auto-sync enabled'
+                          : 'Background auto-sync paused'
+                      );
+                    }
+                  }}
+                />
+                <span>Enable periodic background auto-sync for proxy providers</span>
               </label>
             </div>
 

@@ -43,11 +43,11 @@ function buildPrimaryProxyConfig(state: AppState): {
 
   if (active.mode === 'pac' && active.pacId) {
     const pac = pacScripts.find((p) => p.id === active.pacId);
-    if (pac) {
+    if (pac && (pac.mode === 'url' ? Boolean(pac.url?.trim()) : Boolean(pac.code?.trim()))) {
       const pacScript: chrome.proxy.PacScript =
-        pac.mode === 'url' && pac.url
-          ? { url: pac.url, mandatory: false }
-          : { data: pac.code, mandatory: false };
+        pac.mode === 'url'
+          ? { url: pac.url!.trim(), mandatory: false }
+          : { data: pac.code ?? '', mandatory: false };
       return {
         config: { mode: 'pac_script', pacScript },
         active: true,
@@ -134,7 +134,13 @@ async function updateActionUi(
 export async function applyProxyState(state: AppState): Promise<void> {
   const primary = buildPrimaryProxyConfig(state);
   const incognitoAllowed = await isIncognitoAllowed();
-  const override = state.settings.incognitoOverride || 'inherit';
+  const rawOverride = state.settings.incognitoOverride || 'inherit';
+  const overrideProxy =
+    rawOverride !== 'inherit' && rawOverride !== 'direct'
+      ? state.proxies.find((p) => p.id === rawOverride)
+      : undefined;
+  const override =
+    rawOverride === 'inherit' || rawOverride === 'direct' || overrideProxy ? rawOverride : 'inherit';
 
   // Clear stale scopes first so switching between regular / regular_only / incognito_persistent is clean
   if (incognitoAllowed) {
@@ -164,14 +170,11 @@ export async function applyProxyState(state: AppState): Promise<void> {
         value: { mode: 'direct' },
         scope: 'incognito_persistent',
       });
-    } else {
-      const incProxy = state.proxies.find((p) => p.id === override);
-      if (incProxy) {
-        await chrome.proxy.settings.set({
-          value: buildFixedServerConfig(incProxy, state.settings.bypassList),
-          scope: 'incognito_persistent',
-        });
-      }
+    } else if (overrideProxy) {
+      await chrome.proxy.settings.set({
+        value: buildFixedServerConfig(overrideProxy, state.settings.bypassList),
+        scope: 'incognito_persistent',
+      });
     }
   }
 
