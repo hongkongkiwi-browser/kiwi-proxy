@@ -119,7 +119,7 @@ async function syncAllRuleSubscriptions(onlyDue = false): Promise<RuleSubscripti
     const now = Date.now();
     for (const sub of state.ruleSubscriptions) {
       if (!sub.enabled) continue;
-      if (onlyDue && sub.lastSyncedAt) {
+      if (onlyDue && sub.lastSyncedAt && sub.parsed) {
         const elapsedMs = now - Date.parse(sub.lastSyncedAt);
         const intervalMs = Math.max(15, sub.autoSyncMinutes || 360) * 60_000;
         if (Number.isFinite(elapsedMs) && elapsedMs < intervalMs - 30_000) {
@@ -432,13 +432,17 @@ if (chrome.contextMenus?.onClicked) {
 
 async function initializeExtension(): Promise<void> {
   setupContextMenus();
+  let shouldAutoSync = false;
   await withStateLock(async () => {
     const state = await getState();
+    shouldAutoSync = state.settings.autoSyncEnabled;
     await applyProxyState(state);
     await scheduleSyncAlarm(state);
   });
-  await syncAllProviders(false);
-  await syncAllRuleSubscriptions(true);
+  if (shouldAutoSync) {
+    await syncAllProviders(false);
+    await syncAllRuleSubscriptions(true);
+  }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -925,6 +929,11 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             }
             const sanitizedProvider = {
               ...msg.provider,
+              name: msg.provider.name.trim() || msg.provider.name,
+              subscriptionUrl:
+                msg.provider.type === 'subscription'
+                  ? msg.provider.subscriptionUrl?.trim()
+                  : msg.provider.subscriptionUrl,
               autoSyncMinutes: Math.max(5, Math.floor(Number(msg.provider.autoSyncMinutes)) || 15),
             };
             const exists = state.providers.some((p) => p.id === sanitizedProvider.id);
@@ -1027,6 +1036,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
               sendResponse({ ok: false, state, error: 'Invalid rule subscription URL' });
               return;
             }
+            const existingSub = state.ruleSubscriptions.find((s) => s.id === msg.subscription.id);
+            const sourceChanged =
+              Boolean(existingSub) &&
+              (existingSub!.url !== rawUrl || existingSub!.format !== msg.subscription.format);
             const sanitizedSub = {
               ...msg.subscription,
               name: msg.subscription.name.trim() || rawUrl,
@@ -1035,6 +1048,9 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
                 15,
                 Math.floor(Number(msg.subscription.autoSyncMinutes)) || 360
               ),
+              ...(sourceChanged
+                ? { parsed: undefined, ruleCount: 0, lastSyncedAt: undefined, lastError: undefined }
+                : {}),
             };
             const exists = state.ruleSubscriptions.some((s) => s.id === sanitizedSub.id);
             const ruleSubscriptions = exists

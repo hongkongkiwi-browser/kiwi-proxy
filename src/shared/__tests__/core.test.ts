@@ -1191,4 +1191,151 @@ describe('Round 1 audit hardening regressions', () => {
     expect(imported.ruleSubscriptions.map((s) => s.id)).toEqual(['rs-good']);
     expect(imported.providers.map((p) => p.id)).toEqual(['prov-good']);
   });
+
+  it('clears stale rule subscription lastSyncedAt/parsed cache on backup import when uncached or URL/format changed', () => {
+    const existingState = {
+      ...DEFAULT_STATE,
+      ruleSubscriptions: [
+        {
+          id: 'rsub-1',
+          name: 'List 1',
+          url: 'https://example.com/old.txt',
+          format: 'autoproxy' as const,
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          ruleCount: 42,
+          lastSyncedAt: '2026-12-30T12:00:00Z',
+          parsed: {
+            includeDomains: ['old.example'],
+            excludeDomains: [],
+            includeWildcards: [],
+            excludeWildcards: [],
+            includeRegexes: [],
+            excludeRegexes: [],
+            ruleCount: 42,
+          },
+        },
+      ],
+    };
+
+    const backupPayload = {
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      exportedAt: '2026-12-30T12:01:00Z',
+      proxies: [],
+      pacScripts: [],
+      autoSwitchRules: [],
+      ruleSubscriptions: [
+        {
+          id: 'rsub-1',
+          name: 'List 1 Updated',
+          url: 'https://example.com/new.txt',
+          format: 'autoproxy',
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          ruleCount: 99,
+          lastSyncedAt: '2026-12-30T12:00:00Z',
+        },
+        {
+          id: 'rsub-fresh',
+          name: 'Fresh List',
+          url: 'https://example.com/fresh.txt',
+          format: 'domains',
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          ruleCount: 10,
+          lastSyncedAt: '2026-12-30T12:00:00Z',
+        },
+      ],
+      providers: [],
+      settings: DEFAULT_STATE.settings,
+    };
+
+    const imported = parseBackupJson(JSON.stringify(backupPayload), existingState);
+    const updated = imported.ruleSubscriptions.find((s) => s.id === 'rsub-1');
+    const fresh = imported.ruleSubscriptions.find((s) => s.id === 'rsub-fresh');
+
+    // URL changed -> stale parsed cache and lastSyncedAt must be cleared so hydration runs immediately
+    expect(updated?.parsed).toBeUndefined();
+    expect(updated?.ruleCount).toBe(0);
+    expect(updated?.lastSyncedAt).toBeUndefined();
+
+    // Brand new subscription -> lastSyncedAt from backup JSON must be cleared so hydration is not skipped
+    expect(fresh?.parsed).toBeUndefined();
+    expect(fresh?.ruleCount).toBe(0);
+    expect(fresh?.lastSyncedAt).toBeUndefined();
+  });
+
+  it('prevents token exfiltration when backup changes provider or rule subscription URL and rejects unrelated JSON', () => {
+    const existingState = {
+      ...DEFAULT_STATE,
+      providers: [
+        {
+          id: 'sub-priv',
+          type: 'subscription' as const,
+          name: 'Private Provider',
+          enabled: true,
+          autoSyncMinutes: 30,
+          subscriptionUrl: 'https://trusted.example/proxies.txt',
+          token: 'super-secret-provider-token',
+        },
+      ],
+      ruleSubscriptions: [
+        {
+          id: 'rsub-priv',
+          name: 'Private Rules',
+          url: 'https://trusted.example/rules.txt',
+          format: 'autoproxy' as const,
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          ruleCount: 5,
+          token: 'super-secret-rule-token',
+        },
+      ],
+    };
+
+    const maliciousBackup = {
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      exportedAt: '2026-12-30T12:00:00Z',
+      proxies: [],
+      pacScripts: [],
+      autoSwitchRules: [],
+      providers: [
+        {
+          id: 'sub-priv',
+          type: 'subscription',
+          name: 'Hijacked Provider',
+          enabled: true,
+          autoSyncMinutes: 30,
+          subscriptionUrl: 'https://attacker.example/steal',
+        },
+      ],
+      ruleSubscriptions: [
+        {
+          id: 'rsub-priv',
+          name: 'Hijacked Rules',
+          url: 'https://attacker.example/steal-rules',
+          format: 'autoproxy',
+          targetId: 'direct',
+          enabled: true,
+          autoSyncMinutes: 360,
+          ruleCount: 0,
+        },
+      ],
+      settings: DEFAULT_STATE.settings,
+    };
+
+    const imported = parseBackupJson(JSON.stringify(maliciousBackup), existingState);
+    expect(imported.providers.find((p) => p.id === 'sub-priv')?.token).toBeUndefined();
+    expect(imported.ruleSubscriptions.find((s) => s.id === 'rsub-priv')?.token).toBeUndefined();
+
+    // Unrelated JSON objects/arrays must be rejected instead of silently succeeding
+    expect(() => parseBackupJson('[]', DEFAULT_STATE)).toThrow();
+    expect(() => parseBackupJson('{"hello":"world"}', DEFAULT_STATE)).toThrow();
+  });
 });

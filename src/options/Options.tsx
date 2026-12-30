@@ -326,10 +326,12 @@ export function Options(): React.ReactElement {
       return;
     }
     const r = await sendRuntimeMessage({ type: 'SAVE_PROXY', proxy: parsed });
-    if (r.state) {
+    if (r.ok && r.state) {
       setState(r.state);
       setCurlInput('');
       notify(`Imported ${parsed.host}:${parsed.port} from cURL`);
+    } else {
+      notify(r.error || 'Failed to import proxy from cURL');
     }
   };
 
@@ -420,13 +422,15 @@ export function Options(): React.ReactElement {
       autoSyncMinutes: Math.max(5, Number(newSubMinutes) || 30),
     };
     const r = await sendRuntimeMessage({ type: 'SAVE_PROVIDER', provider });
-    if (r.state) {
+    if (r.ok && r.state) {
       setState(r.state);
       setNewSubName('');
       setNewSubUrl('');
       setNewSubToken('');
       notify(`Added provider ${provider.name}`);
       void syncProvider(provider.id);
+    } else {
+      notify(r.error || 'Failed to add provider');
     }
   };
 
@@ -507,13 +511,15 @@ export function Options(): React.ReactElement {
       updatedAt: new Date().toISOString(),
     };
     const r = await sendRuntimeMessage({ type: 'SAVE_PAC', pac });
-    if (r.state) {
+    if (r.ok && r.state) {
       setState(r.state);
       setEditingPacId(null);
       setPacName('');
       setPacUrl('');
       setPacCode('function FindProxyForURL(url, host) {\n  return "DIRECT";\n}');
       notify(`Saved PAC script ${pac.name}`);
+    } else {
+      notify(r.error || 'Failed to save PAC script');
     }
   };
 

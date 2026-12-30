@@ -123,7 +123,11 @@ function sanitizeImportedProxy(raw: unknown, now: string): ProxyProfile | null {
  * Supports both native KiwiProxy backups and Proxy-Cheap JSON backups.
  */
 export function parseBackupJson(jsonText: string, current: AppState): AppState {
-  const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+  const parsedRaw = JSON.parse(jsonText) as unknown;
+  if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+    throw new Error('Invalid backup JSON: expected an object');
+  }
+  const parsed = parsedRaw as Record<string, unknown>;
   const now = new Date().toISOString();
 
   if (parsed.format === 'kiwi-proxy-backup') {
@@ -161,12 +165,22 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
             )
             .map((p) => {
               seenProvIds.add(p.id);
+              const trimmedUrl =
+                p.type === 'subscription' && typeof p.subscriptionUrl === 'string'
+                  ? p.subscriptionUrl.trim()
+                  : undefined;
               const existing = current.providers.find((e) => e.id === p.id);
+              const canReuseToken =
+                Boolean(existing) &&
+                existing!.type === p.type &&
+                (p.type !== 'subscription' || existing!.subscriptionUrl === trimmedUrl);
               return {
                 ...p,
+                name: p.name.trim() || p.name,
+                ...(p.type === 'subscription' ? { subscriptionUrl: trimmedUrl } : {}),
                 enabled: typeof p.enabled === 'boolean' ? p.enabled : true,
                 autoSyncMinutes: Math.max(5, Math.floor(Number(p.autoSyncMinutes)) || 15),
-                token: existing?.token,
+                token: canReuseToken ? existing?.token : undefined,
               };
             })
         : [];
@@ -314,17 +328,24 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
           .map((s) => {
             const id = seenRuleSubIds.has(s.id) ? generateId('rsub') : s.id;
             seenRuleSubIds.add(id);
+            const url = s.url.trim();
+            const format = validSubFormats.has(s.format) ? s.format : ('auto' as const);
             const existing = current.ruleSubscriptions.find((e) => e.id === id);
+            const canReuseCache =
+              Boolean(existing) && existing!.url === url && existing!.format === format;
             return {
               ...s,
               id,
-              url: s.url.trim(),
-              format: validSubFormats.has(s.format) ? s.format : ('auto' as const),
+              name: s.name.trim() || url,
+              url,
+              format,
               enabled: typeof s.enabled === 'boolean' ? s.enabled : true,
               autoSyncMinutes: Math.max(15, Math.floor(Number(s.autoSyncMinutes)) || 360),
-              ruleCount: existing?.ruleCount ?? 0,
-              parsed: existing?.parsed,
-              token: existing?.token,
+              ruleCount: canReuseCache ? (existing?.ruleCount ?? 0) : 0,
+              parsed: canReuseCache ? existing?.parsed : undefined,
+              lastSyncedAt: canReuseCache ? existing?.lastSyncedAt : undefined,
+              lastError: canReuseCache ? existing?.lastError : undefined,
+              token: existing && existing.url === url ? existing.token : undefined,
             };
           })
       : current.ruleSubscriptions;
@@ -343,6 +364,13 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
   }
 
   // Fallback: detect Proxy-Cheap backup shape ({ manualProxies / proxies, bypassList, pacScripts, autoSwitchRules })
+  if (
+    !Array.isArray(parsed.manualProxies) &&
+    !Array.isArray(parsed.proxies) &&
+    !Array.isArray(parsed.bypassList)
+  ) {
+    throw new Error('Unrecognized backup format');
+  }
   const importedProxies: ProxyProfile[] = [];
   const rawList = (parsed.manualProxies ?? parsed.proxies) as unknown;
   if (Array.isArray(rawList)) {
@@ -354,7 +382,9 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
     for (const item of rawList) {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
-      const host = String(obj.host ?? obj.ip ?? '').trim();
+      const host = String(obj.host ?? obj.ip ?? '')
+        .trim()
+        .replace(/^\[|\]$/g, '');
       const port = Number(obj.port);
       if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
       const protoRaw = String(obj.protocol ?? 'http').toLowerCase();
