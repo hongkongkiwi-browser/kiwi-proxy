@@ -201,7 +201,7 @@ describe('PAC compiler & Proxy-Cheap mapping', () => {
     );
     expect(pac).toContain('PROXY [2001:db8::1]:8080');
     expect(pac).toContain('host === "::1" || host === "[::1]"');
-    expect(pac).toContain('host.startsWith("fe80:")');
+    expect(pac).toContain('/^fe[89ab][0-9a-f]:/.test(bareHost)');
     expect(pac).toContain('host === "2001:db8::1"');
     expect(pac).toContain('host.replace(/^\\[|\\]$/g, "").startsWith("2001:db8:")');
     expect(pac).toContain('bareHost === "localhost"');
@@ -578,7 +578,7 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
       version: 1,
       proxies: [],
       providers: [
-        { id: 'sub-1', type: 'subscription', name: 'Sub', enabled: true, autoSyncMinutes: 2 },
+        { id: 'sub-1', type: 'subscription', name: 'Sub', subscriptionUrl: 'https://example.com/proxies.txt', enabled: true, autoSyncMinutes: 2 },
         { id: 'bad-prov', type: 'unknown', name: 'Bad' },
       ],
       pacScripts: [
@@ -1075,5 +1075,120 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
     expect(
       resolveFirefoxProxyRequest({ url: 'https://example.com/', incognito: true }, state)
     ).toEqual({ type: 'direct' });
+  });
+});
+
+describe('Round 1 audit hardening regressions', () => {
+  it('preserves failoverProxyId across provider re-syncs', () => {
+    const existing: ProxyProfile[] = [
+      {
+        id: 'pc-1',
+        name: 'US Primary',
+        protocol: 'http',
+        host: '1.2.3.4',
+        port: 8080,
+        source: 'proxy-cheap',
+        providerId: 'provider-proxy-cheap',
+        externalId: '101',
+        favorite: true,
+        color: '#ef4444',
+        failoverProxyId: 'manual-backup',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const fetched: ProxyProfile[] = [
+      {
+        id: 'pc-fresh',
+        name: 'US Primary Updated',
+        protocol: 'http',
+        host: '1.2.3.4',
+        port: 8080,
+        source: 'proxy-cheap',
+        providerId: 'provider-proxy-cheap',
+        externalId: '101',
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      },
+    ];
+    const merged = mergeProviderProxies(existing, 'provider-proxy-cheap', fetched);
+    expect(merged.proxies[0].id).toBe('pc-1');
+    expect(merged.proxies[0].failoverProxyId).toBe('manual-backup');
+    expect(merged.proxies[0].favorite).toBe(true);
+    expect(merged.proxies[0].color).toBe('#ef4444');
+  });
+
+  it('rejects non-proxy URL schemes and normalizes bracketed IPv6 hosts in parsers', () => {
+    expect(parseProxyLine('javascript://alert(1):8080')).toBeNull();
+    expect(parseProxyLine('file:///etc/passwd')).toBeNull();
+    expect(parseProxyLine('ftp://1.2.3.4:21')).toBeNull();
+
+    const csv = parseBulkProxies('host,port,protocol\n[2001:db8::1],8080,http');
+    expect(csv).toHaveLength(1);
+    expect(csv[0].host).toBe('2001:db8::1');
+
+    const json = parseBulkProxies(JSON.stringify([{ host: '[2001:db8::2]', port: 3128 }]));
+    expect(json).toHaveLength(1);
+    expect(json[0].host).toBe('2001:db8::2');
+  });
+
+  it('handles full fe80::/10 link-local range and rejects invalid IPv4 CIDR octets in PAC/bypass', () => {
+    const p: ProxyProfile = {
+      id: 'p1',
+      name: 'P1',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const pac = compileAutoSwitchPac([], [p], ['fe80::/10', '999.999.999.999/8'], 'p1');
+    expect(pac).toContain('/^fe[89ab][0-9a-f]:/.test(bareHost)');
+    expect(pac).not.toContain('isInNet(host, "999.999.999.999"');
+
+    // fe80::/10 includes fe80..febf, excludes fec0
+    expect(
+      evaluateAutoSwitchUrl('http://[fe9a::1]/', [], [p], ['fe80::/10'], 'p1')?.targetId
+    ).toBe('direct');
+    expect(
+      evaluateAutoSwitchUrl('http://[febf::1]/', [], [p], ['fe80::/10'], 'p1')?.targetId
+    ).toBe('direct');
+    expect(
+      evaluateAutoSwitchUrl('http://[fec0::1]/', [], [p], ['fe80::/10'], 'p1')?.targetId
+    ).toBe('p1');
+  });
+
+  it('rejects non-HTTP(S) provider and rule subscription URLs in parseBackupJson', () => {
+    const backup = {
+      format: 'kiwi-proxy-backup',
+      version: 1,
+      exportedAt: '2026-01-01T00:00:00Z',
+      proxies: [
+        { id: 'bad-space', name: 'Bad', protocol: 'http', host: 'bad host', port: 8080, source: 'manual' },
+        { id: 'good-v6', name: 'V6', protocol: 'http', host: '[2001:db8::5]', port: 8080, source: 'manual' },
+      ],
+      pacScripts: [
+        { id: 'pac-bad-url', name: 'Bad PAC', mode: 'url', url: 'file:///etc/hosts', code: '', updatedAt: '2026-01-01T00:00:00Z' },
+        { id: 'pac-good-url', name: 'Good PAC', mode: 'url', url: 'https://example.com/proxy.pac', code: '', updatedAt: '2026-01-01T00:00:00Z' },
+      ],
+      autoSwitchRules: [],
+      ruleSubscriptions: [
+        { id: 'rs-bad', name: 'Bad JS', url: 'javascript:alert(1)', format: 'auto', targetId: 'direct', enabled: true, autoSyncMinutes: 360 },
+        { id: 'rs-good', name: 'Good', url: 'https://example.com/list.txt', format: 'auto', targetId: 'direct', enabled: true, autoSyncMinutes: 360 },
+      ],
+      providers: [
+        { id: 'prov-bad', type: 'subscription', name: 'Bad File', enabled: true, autoSyncMinutes: 30, subscriptionUrl: 'file:///etc/hosts' },
+        { id: 'prov-good', type: 'subscription', name: 'Good Sub', enabled: true, autoSyncMinutes: 30, subscriptionUrl: 'https://example.com/proxies.txt' },
+      ],
+      settings: DEFAULT_STATE.settings,
+    };
+
+    const imported = parseBackupJson(JSON.stringify(backup), DEFAULT_STATE);
+    expect(imported.proxies.some((p) => p.id === 'bad-space')).toBe(false);
+    expect(imported.proxies.find((p) => p.id === 'good-v6')?.host).toBe('2001:db8::5');
+    expect(imported.pacScripts.map((p) => p.id)).toEqual(['pac-good-url']);
+    expect(imported.ruleSubscriptions.map((s) => s.id)).toEqual(['rs-good']);
+    expect(imported.providers.map((p) => p.id)).toEqual(['prov-good']);
   });
 });

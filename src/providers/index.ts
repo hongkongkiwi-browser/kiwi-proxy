@@ -63,6 +63,7 @@ export function mergeProviderProxies(
         id: match.id,
         favorite: match.favorite,
         color: match.color,
+        failoverProxyId: match.failoverProxyId,
         createdAt: match.createdAt,
       });
     } else {

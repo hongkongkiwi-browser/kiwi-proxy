@@ -1,3 +1,4 @@
+import { isDefaultCookieStore } from '../shared/browser';
 import { generateId } from '../shared/defaults';
 import type { ProviderAccount, ProxyProfile, ProxyProtocol } from '../shared/types';
 import type { ProviderFetchResult, ProxyProviderAdapter } from './types';
@@ -113,7 +114,9 @@ function formatProxyType(raw: string): string {
 export async function getProxyCheapCookieToken(): Promise<string | null> {
   try {
     const cookies = await chrome.cookies.getAll({ url: PROXY_CHEAP_APP_URL });
-    const found = cookies.find((c) => c.name === PROXY_CHEAP_COOKIE_NAME && c.value);
+    const found = cookies.find(
+      (c) => isDefaultCookieStore(c.storeId) && c.name === PROXY_CHEAP_COOKIE_NAME && c.value
+    );
     return found?.value ?? null;
   } catch {
     return null;

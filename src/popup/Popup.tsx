@@ -16,7 +16,7 @@ import {
   Star,
 } from 'lucide-react';
 import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
-import { isExtensionAllowedIncognito, supportsSocksAuth } from '../shared/browser';
+import { isExtensionAllowedIncognito, isFirefoxProxyApi, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
   formatExpiryBadge,
@@ -647,6 +647,7 @@ export function Popup(): React.ReactElement {
           ) : (
             state.pacScripts.map((pac) => {
               const isAct = state.active.mode === 'pac' && state.active.pacId === pac.id;
+              const inlineUnsupported = isFirefoxProxyApi() && pac.mode === 'inline';
               return (
                 <div
                   key={pac.id}
@@ -655,9 +656,17 @@ export function Popup(): React.ReactElement {
                 >
                   <div className="proxy-main">
                     <div className="proxy-name">📜 {pac.name}</div>
-                    <div className="proxy-meta">{pac.mode === 'url' ? pac.url : 'Inline PAC script'}</div>
+                    <div className="proxy-meta">
+                      {pac.mode === 'url'
+                        ? pac.url
+                        : inlineUnsupported
+                          ? 'Inline PAC unsupported on Firefox — use PAC URL or Auto-Switch'
+                          : 'Inline PAC script'}
+                    </div>
                   </div>
-                  <span className="pill pill-blue">{pac.mode}</span>
+                  <span className={`pill ${inlineUnsupported ? 'pill-amber' : 'pill-blue'}`}>
+                    {inlineUnsupported ? 'N/A Firefox' : pac.mode}
+                  </span>
                 </div>
               );
             })

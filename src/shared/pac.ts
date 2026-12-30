@@ -48,7 +48,7 @@ function compileBypassCondition(pattern: string): string | null {
   // IPv4 CIDR e.g. 192.168.0.0/16
   // Guard with IPv4 literal check so isInNet() never triggers synchronous DNS resolution on domains.
   const cidr = p.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
-  if (cidr) {
+  if (cidr && ipv4ToInt(cidr[1]) !== null) {
     const bits = Number(cidr[2]);
     if (bits >= 0 && bits <= 32) {
       const maskNum = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
@@ -85,7 +85,7 @@ function compileRuleCondition(rule: AutoSwitchRule): string | null {
     case 'wildcard': {
       // Match against host if no slash/scheme, else against full url (case-insensitive to match evaluateAutoSwitchUrl)
       const isUrlPattern = pattern.includes('/') || pattern.includes('://');
-      const target = isUrlPattern ? 'lowerUrl' : 'host';
+      const target = isUrlPattern ? 'lowerUrl' : 'bareHost';
       return `shExpMatch(${target}, ${escapeJsString(pattern.toLowerCase())})`;
     }
     case 'regex':
@@ -213,7 +213,7 @@ export function compileAutoSwitchPac(
       if (bare === '::1') {
         lines.push('  if (host === "::1" || host === "[::1]") return "DIRECT";');
       } else if (bare === 'fe80::/10') {
-        lines.push('  if (host.startsWith("fe80:") || host.startsWith("[fe80:")) return "DIRECT";');
+        lines.push('  if (/^fe[89ab][0-9a-f]:/.test(bareHost)) return "DIRECT";');
       } else if (bare === 'fc00::/7') {
         lines.push('  if (/^\\[?f[cd][0-9a-f]{2}:/.test(host)) return "DIRECT";');
       } else if (bare.includes('/') || bare.endsWith('::')) {
@@ -338,7 +338,7 @@ export function matchesBypassEntry(host: string, entry: string): boolean {
   if (lower.includes(':')) {
     const bare = lower.replace(/^\[|\]$/g, '');
     if (bare === '::1') return bareHost === '::1';
-    if (bare === 'fe80::/10') return bareHost.startsWith('fe80:');
+    if (bare === 'fe80::/10') return /^fe[89ab][0-9a-f]:/.test(bareHost);
     if (bare === 'fc00::/7') return /^f[cd][0-9a-f]{2}:/.test(bareHost);
     if (bare.includes('/') || bare.endsWith('::')) {
       const prefix = bare.split('/')[0].replace(/::$/, ':');

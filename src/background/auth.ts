@@ -1,4 +1,5 @@
 import { getFirefoxBrowser, isFirefoxProxyApi } from '../shared/browser';
+import { evaluateAutoSwitchUrl } from '../shared/pac';
 import type { AppState, ProxyProfile } from '../shared/types';
 
 export interface AuthChallengeInfo {
@@ -97,12 +98,14 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
   const handleChallengeAsync = async (details: {
     requestId: string;
     isProxy: boolean;
+    url?: string;
     tabId?: number;
     challenger?: { host: string; port: number };
   }): Promise<AuthCallbackResponse> => {
     try {
       const state = await getState();
       let preferredProxyId = state.active.proxyId;
+      let isIncognitoOverride = false;
       const override = state.settings.incognitoOverride;
       if (
         override &&
@@ -115,9 +118,25 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
           const tab = await chrome.tabs.get(details.tabId);
           if (tab?.incognito) {
             preferredProxyId = override;
+            isIncognitoOverride = true;
           }
         } catch {
           // Tab may have closed or be non-tab request; fall back to primary activeProxyId
+        }
+      }
+      // In Auto-Switch mode, resolve the matching rule/subscription target for this URL so
+      // shared-gateway proxies (same host:port, different credentials) pick the right profile.
+      if (!isIncognitoOverride && state.active.mode === 'auto-switch' && details.url) {
+        const route = evaluateAutoSwitchUrl(
+          details.url,
+          state.autoSwitchRules,
+          state.proxies,
+          state.settings.bypassList,
+          state.active.autoSwitchFallbackId || 'direct',
+          state.ruleSubscriptions
+        );
+        if (route && route.targetId !== 'direct') {
+          preferredProxyId = route.targetId;
         }
       }
       if (!details.challenger) return {};

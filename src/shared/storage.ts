@@ -67,12 +67,21 @@ export function buildBackupPayload(state: AppState): BackupPayload {
   };
 }
 
+function isHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeImportedProxy(raw: unknown, now: string): ProxyProfile | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  const host = String(obj.host ?? '').trim();
+  const host = String(obj.host ?? '').trim().replace(/^\[|\]$/g, '');
   const port = Number(obj.port);
-  if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
   const protoRaw = String(obj.protocol ?? 'http').toLowerCase();
   const protocol =
     protoRaw === 'https' || protoRaw === 'socks4' || protoRaw === 'socks5' || protoRaw === 'quic'
@@ -145,7 +154,10 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
                 p.id.trim().length > 0 &&
                 !seenProvIds.has(p.id) &&
                 typeof p.name === 'string' &&
-                (p.type === 'proxy-cheap' || p.type === 'subscription')
+                (p.type === 'proxy-cheap' ||
+                  (p.type === 'subscription' &&
+                    typeof p.subscriptionUrl === 'string' &&
+                    isHttpUrl(p.subscriptionUrl.trim())))
             )
             .map((p) => {
               seenProvIds.add(p.id);
@@ -170,7 +182,8 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
               typeof p.id === 'string' &&
               p.id.trim().length > 0 &&
               typeof p.name === 'string' &&
-              (p.mode === 'inline' || p.mode === 'url')
+              (p.mode === 'inline' ||
+                (p.mode === 'url' && typeof p.url === 'string' && isHttpUrl(p.url.trim())))
           )
           .map((p) => {
             const id = seenPacIds.has(p.id) ? generateId('pac') : p.id;
@@ -179,7 +192,7 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
               ...p,
               id,
               code: typeof p.code === 'string' ? p.code : '',
-              url: typeof p.url === 'string' ? p.url : undefined,
+              url: p.mode === 'url' && typeof p.url === 'string' ? p.url.trim() : undefined,
               updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : now,
             };
           })
@@ -295,7 +308,7 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
               s.id.trim().length > 0 &&
               typeof s.name === 'string' &&
               typeof s.url === 'string' &&
-              s.url.trim().length > 0 &&
+              isHttpUrl(s.url.trim()) &&
               typeof s.targetId === 'string'
           )
           .map((s) => {

@@ -236,6 +236,7 @@ async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
     }
 
     const prevCached = cachedState;
+    const prevProxyError = lastProxyError;
     const probeState: AppState = {
       ...state,
       active: {
@@ -243,6 +244,10 @@ async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
         mode: 'proxy',
         proxyId,
         pacId: undefined,
+      },
+      settings: {
+        ...state.settings,
+        bypassList: [],
       },
     };
     try {
@@ -267,6 +272,7 @@ async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
     } finally {
       cachedState = prevCached ?? state;
       await applyProxyState(cachedState);
+      lastProxyError = prevProxyError;
     }
   });
 }
@@ -681,7 +687,11 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
                 (state.active.proxyId === sanitizedProxy.id ||
                   proxies.find((p) => p.id === state.active.proxyId)?.failoverProxyId ===
                     sanitizedProxy.id)) ||
-              state.settings.incognitoOverride === sanitizedProxy.id;
+              state.settings.incognitoOverride === sanitizedProxy.id ||
+              (state.settings.incognitoOverride !== 'inherit' &&
+                state.settings.incognitoOverride !== 'direct' &&
+                proxies.find((p) => p.id === state.settings.incognitoOverride)?.failoverProxyId ===
+                  sanitizedProxy.id);
             const next = await commitState({ ...state, proxies }, shouldReapply);
             sendResponse({ ok: true, state: next });
             return;
@@ -694,6 +704,14 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
                 p.failoverProxyId === msg.id ? { ...p, failoverProxyId: undefined } : p
               );
             const wasActive = state.active.mode === 'proxy' && state.active.proxyId === msg.id;
+            const wasFailoverOfActive =
+              (state.active.mode === 'proxy' &&
+                state.proxies.find((p) => p.id === state.active.proxyId)?.failoverProxyId ===
+                  msg.id) ||
+              (state.settings.incognitoOverride !== 'inherit' &&
+                state.settings.incognitoOverride !== 'direct' &&
+                state.proxies.find((p) => p.id === state.settings.incognitoOverride)
+                  ?.failoverProxyId === msg.id);
             const wasFallback = state.active.autoSwitchFallbackId === msg.id;
             const wasIncOverride = state.settings.incognitoOverride === msg.id;
             const active = {
@@ -712,7 +730,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             }
             const next = await commitState(
               { ...state, proxies, active, lastActive, settings },
-              wasActive || wasIncOverride || state.active.mode === 'auto-switch'
+              wasActive || wasFailoverOfActive || wasIncOverride || state.active.mode === 'auto-switch'
             );
             sendResponse({ ok: true, state: next });
             return;
@@ -736,13 +754,18 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const uniqueNew = [];
             let skippedDuplicates = 0;
             for (const p of msg.proxies) {
-              const key = `${p.protocol}:${p.host.toLowerCase()}:${p.port}:${p.username ?? ''}`;
+              const cleanHost = p.host.trim().replace(/^\[|\]$/g, '');
+              const portNum = Number(p.port);
+              if (!cleanHost || /\s/.test(cleanHost) || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+                continue;
+              }
+              const key = `${p.protocol}:${cleanHost.toLowerCase()}:${portNum}:${p.username ?? ''}`;
               if (existingKeys.has(key)) {
                 skippedDuplicates += 1;
                 continue;
               }
               existingKeys.add(key);
-              uniqueNew.push(p);
+              uniqueNew.push({ ...p, host: cleanHost, port: portNum });
             }
             const next =
               uniqueNew.length > 0
@@ -761,11 +784,29 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_PAC': {
-            const exists = state.pacScripts.some((p) => p.id === msg.pac.id);
+            if (msg.pac.mode === 'url') {
+              const rawUrl = msg.pac.url?.trim() ?? '';
+              try {
+                const parsed = new URL(rawUrl);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                  sendResponse({ ok: false, state, error: 'PAC URL must start with http:// or https://' });
+                  return;
+                }
+              } catch {
+                sendResponse({ ok: false, state, error: 'Invalid PAC URL' });
+                return;
+              }
+            }
+            const sanitizedPac = {
+              ...msg.pac,
+              name: msg.pac.name.trim() || 'PAC Script',
+              url: msg.pac.mode === 'url' ? msg.pac.url?.trim() : undefined,
+            };
+            const exists = state.pacScripts.some((p) => p.id === sanitizedPac.id);
             const pacScripts = exists
-              ? state.pacScripts.map((p) => (p.id === msg.pac.id ? msg.pac : p))
-              : [...state.pacScripts, msg.pac];
-            const shouldReapply = state.active.mode === 'pac' && state.active.pacId === msg.pac.id;
+              ? state.pacScripts.map((p) => (p.id === sanitizedPac.id ? sanitizedPac : p))
+              : [...state.pacScripts, sanitizedPac];
+            const shouldReapply = state.active.mode === 'pac' && state.active.pacId === sanitizedPac.id;
             const next = await commitState({ ...state, pacScripts }, shouldReapply);
             sendResponse({ ok: true, state: next });
             return;
@@ -911,6 +952,20 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const wasActive =
               state.active.mode === 'proxy' &&
               Boolean(state.active.proxyId && removedIds.has(state.active.proxyId));
+            const activeProxyFailover =
+              state.active.mode === 'proxy'
+                ? state.proxies.find((p) => p.id === state.active.proxyId)?.failoverProxyId
+                : undefined;
+            const incOverrideFailover =
+              state.settings.incognitoOverride !== 'inherit' &&
+              state.settings.incognitoOverride !== 'direct'
+                ? state.proxies.find((p) => p.id === state.settings.incognitoOverride)
+                    ?.failoverProxyId
+                : undefined;
+            const wasFailoverOfActive = Boolean(
+              (activeProxyFailover && removedIds.has(activeProxyFailover)) ||
+                (incOverrideFailover && removedIds.has(incOverrideFailover))
+            );
             const wasFallback = Boolean(
               state.active.autoSwitchFallbackId && removedIds.has(state.active.autoSwitchFallbackId)
             );
@@ -939,6 +994,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const next = await commitState(
               { ...state, providers, proxies, active, lastActive, settings },
               wasActive ||
+                wasFailoverOfActive ||
                 wasFallback ||
                 wasIncOverride ||
                 state.active.mode === 'auto-switch'

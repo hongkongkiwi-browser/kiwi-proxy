@@ -29,10 +29,22 @@ export function parseProxyLine(
 
   const now = new Date().toISOString();
 
+const VALID_PROXY_SCHEMES = new Set([
+  'http:',
+  'https:',
+  'socks:',
+  'socks4:',
+  'socks4a:',
+  'socks5:',
+  'socks5h:',
+  'quic:',
+]);
+
   // Format 1: URL with scheme (http://, https://, socks5://, socks4://, quic://)
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
     try {
       const u = new URL(trimmed);
+      if (!VALID_PROXY_SCHEMES.has(u.protocol.toLowerCase())) return null;
       const proto = normalizeProtocol(u.protocol);
       const defaultPort =
         proto === 'socks5' || proto === 'socks4'
@@ -269,7 +281,7 @@ function tryParseCsvProxies(
   const out: ProxyProfile[] = [];
   for (let i = 1; i < lines.length; i++) {
     const cols = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
-    const host = (cols[hostIdx] ?? '').trim();
+    const host = (cols[hostIdx] ?? '').trim().replace(/^\[|\]$/g, '');
     const port = Number(cols[portIdx]);
     if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) {
       continue;
@@ -332,7 +344,7 @@ export function parseBulkProxies(
         }
         if (!item || typeof item !== 'object') continue;
         const obj = item as Record<string, unknown>;
-        const host = String(obj.host ?? obj.ip ?? obj.proxy_address ?? '').trim();
+        const host = String(obj.host ?? obj.ip ?? obj.proxy_address ?? '').trim().replace(/^\[|\]$/g, '');
         const port = Number(obj.port ?? obj.httpPort ?? obj.ports);
         if (!host || /\s/.test(host) || !Number.isInteger(port) || port <= 0 || port > 65535) continue;
         out.push({

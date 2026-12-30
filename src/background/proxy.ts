@@ -63,6 +63,15 @@ function buildPrimaryProxyConfig(state: AppState): {
 
   if (active.mode === 'pac' && active.pacId) {
     const pac = pacScripts.find((p) => p.id === active.pacId);
+    if (pac && pac.mode === 'inline' && isFirefoxProxyApi()) {
+      return {
+        config: null,
+        active: false,
+        badgeText: '',
+        badgeColor: '#64748b',
+        title: 'KiwiProxy — Inline PAC unsupported on Firefox (use PAC URL or Auto-Switch)',
+      };
+    }
     if (pac && (pac.mode === 'url' ? Boolean(pac.url?.trim()) : Boolean(pac.code?.trim()))) {
       const pacScript: chrome.proxy.PacScript =
         pac.mode === 'url'

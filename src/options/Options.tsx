@@ -22,7 +22,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
-import { isExtensionAllowedIncognito, supportsSocksAuth } from '../shared/browser';
+import { isExtensionAllowedIncognito, isFirefoxProxyApi, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
   DEFAULT_BYPASS_LIST,
@@ -2102,6 +2102,20 @@ export function Options(): React.ReactElement {
               ) : (
                 <div className="field">
                   <label>PAC Source Code</label>
+                  {isFirefoxProxyApi() && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: '#fbbf24',
+                        marginBottom: 8,
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      Note: Firefox does not support inline PAC JavaScript strings via{' '}
+                      <code>browser.proxy.settings</code>. Use a Remote PAC URL or Auto-Switch rules
+                      instead.
+                    </div>
+                  )}
                   <textarea
                     className="textarea"
                     rows={6}
