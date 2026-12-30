@@ -2,36 +2,44 @@ import { parseBulkProxies } from '../shared/parsers';
 import type { ProviderAccount } from '../shared/types';
 import type { ProviderFetchResult, ProxyProviderAdapter } from './types';
 
+function validateSubscriptionUrl(rawUrl?: string): string | null {
+  const url = rawUrl?.trim() ?? '';
+  if (!url) {
+    return 'Subscription URL is empty';
+  }
+  try {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return 'Subscription URL must start with http:// or https://';
+    }
+    return null;
+  } catch {
+    return 'Subscription URL is invalid';
+  }
+}
+
 export const subscriptionProvider: ProxyProviderAdapter = {
   type: 'subscription',
   displayName: 'URL Subscription / API List',
+  description:
+    'Sync proxies from any HTTP/HTTPS plain-text, CSV, or JSON proxy list URL (e.g. Webshare, IPRoyal, Decodo/Smartproxy, or self-hosted endpoints).',
+  authKind: 'url-and-optional-token',
+  defaultAutoSyncMinutes: 30,
+
+  validateConfig(account: ProviderAccount): string | null {
+    return validateSubscriptionUrl(account.subscriptionUrl);
+  },
 
   async fetchProxies(account: ProviderAccount): Promise<ProviderFetchResult> {
-    const url = account.subscriptionUrl?.trim();
-    if (!url) {
+    const validationError = validateSubscriptionUrl(account.subscriptionUrl);
+    if (validationError) {
       return {
         authenticated: false,
         proxies: [],
-        error: 'Subscription URL is empty',
+        error: validationError,
       };
     }
-
-    try {
-      const parsedUrl = new URL(url);
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        return {
-          authenticated: false,
-          proxies: [],
-          error: 'Subscription URL must start with http:// or https://',
-        };
-      }
-    } catch {
-      return {
-        authenticated: false,
-        proxies: [],
-        error: 'Subscription URL is invalid',
-      };
-    }
+    const url = account.subscriptionUrl!.trim();
 
     try {
       const headers: Record<string, string> = {

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_PROXY_CHEAP_PROVIDER,
   DEFAULT_SETTINGS,
   DEFAULT_STATE,
   generateId,
@@ -15,9 +14,7 @@ export async function loadState(): Promise<AppState> {
     return structuredClone(DEFAULT_STATE);
   }
 
-  const providers = Array.isArray(saved.providers) && saved.providers.length > 0
-    ? saved.providers
-    : [structuredClone(DEFAULT_PROXY_CHEAP_PROVIDER)];
+  const providers = Array.isArray(saved.providers) ? saved.providers : [];
 
   return {
     proxies: Array.isArray(saved.proxies) ? saved.proxies : [],

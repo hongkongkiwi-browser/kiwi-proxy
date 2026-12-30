@@ -1,15 +1,53 @@
-import type { AppState, ProviderAccount, ProxyProfile, SyncResult } from '../shared/types';
+import type { AppState, ProviderAccount, ProviderType, ProxyProfile, SyncResult } from '../shared/types';
 import { proxyCheapProvider } from './proxyCheap';
 import { subscriptionProvider } from './subscription';
 import type { ProxyProviderAdapter } from './types';
 
-const ADAPTERS: Record<ProviderAccount['type'], ProxyProviderAdapter> = {
-  'proxy-cheap': proxyCheapProvider,
-  subscription: subscriptionProvider,
-};
+/**
+ * Built-in provider plugins. To add a new proxy provider in the future:
+ * 1. Implement `ProxyProviderAdapter` in `src/providers/<name>.ts`
+ * 2. Add its type to `ProviderType` / `ProxySource` in `src/shared/types.ts`
+ * 3. Register it in `BUILT_IN_ADAPTERS` below.
+ */
+const BUILT_IN_ADAPTERS: ProxyProviderAdapter[] = [
+  subscriptionProvider,
+  proxyCheapProvider,
+];
 
-export function getProviderAdapter(type: ProviderAccount['type']): ProxyProviderAdapter {
-  return ADAPTERS[type];
+const ADAPTER_MAP = new Map<string, ProxyProviderAdapter>(
+  BUILT_IN_ADAPTERS.map((adapter) => [adapter.type, adapter])
+);
+
+export function listProviderAdapters(): ProxyProviderAdapter[] {
+  return Array.from(ADAPTER_MAP.values());
+}
+
+export function getProviderAdapter(type: ProviderType | string): ProxyProviderAdapter | undefined {
+  return ADAPTER_MAP.get(type);
+}
+
+export function registerProviderAdapter(adapter: ProxyProviderAdapter): void {
+  ADAPTER_MAP.set(adapter.type, adapter);
+}
+
+export function validateProviderAccount(account: ProviderAccount): string | null {
+  const adapter = getProviderAdapter(account.type);
+  if (!adapter) {
+    return `Unsupported provider type: ${String(account.type)}`;
+  }
+  return adapter.validateConfig ? adapter.validateConfig(account) : null;
+}
+
+export function findMatchingCookieProviders(
+  cookie: { name: string; domain: string },
+  providers: ProviderAccount[]
+): ProviderAccount[] {
+  return providers.filter((prov) => {
+    if (!prov.enabled) return false;
+    const watch = getProviderAdapter(prov.type)?.cookieWatch;
+    if (!watch) return false;
+    return cookie.name === watch.cookieName && cookie.domain.includes(watch.domainIncludes);
+  });
 }
 
 /**
@@ -111,6 +149,21 @@ export async function syncSingleProvider(
   }
 
   const adapter = getProviderAdapter(account.type);
+  if (!adapter) {
+    return {
+      nextState: state,
+      result: {
+        providerId,
+        ok: false,
+        authenticated: false,
+        added: 0,
+        updated: 0,
+        removed: 0,
+        total: state.proxies.filter((p) => p.providerId === providerId).length,
+        error: `Unsupported provider type: ${String(account.type)}`,
+      },
+    };
+  }
   const fetched = await adapter.fetchProxies(account);
   const now = new Date().toISOString();
 

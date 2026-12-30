@@ -1,6 +1,6 @@
 {
   "name": "kiwi-proxy",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "description": "Open-source, Incognito-proof MV3 proxy manager for Chromium with Proxy-Cheap auto-sync, pluggable providers, Auto-Switch rules, PAC scripts, and WebRTC protection.",
   "license": "MIT",
   "type": "module",
@@ -10,6 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "pack": "node scripts/pack-release.mjs",
+    "pack:source": "node scripts/pack-source.mjs",
+    "store:assets": "node scripts/generate-store-assets.mjs",
     "e2e": "node e2e/e2e-incognito.mjs"
   },
   "dependencies": {

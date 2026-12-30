@@ -1,5 +1,8 @@
-import { PROXY_CHEAP_COOKIE_NAME } from '../providers/proxyCheap';
-import { syncSingleProvider } from '../providers/index';
+import {
+  findMatchingCookieProviders,
+  syncSingleProvider,
+  validateProviderAccount,
+} from '../providers/index';
 import { fetchRuleSubscription } from '../providers/ruleSubscription';
 import { getFirefoxBrowser, isDefaultCookieStore } from '../shared/browser';
 import { generateId } from '../shared/defaults';
@@ -461,25 +464,25 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-// 4. Auto-detect Proxy-Cheap login/logout via cookie changes (default cookie store only)
+// 4. Auto-detect cookie-based provider login/logout via cookie changes (default cookie store only)
 chrome.cookies.onChanged.addListener((changeInfo) => {
   const { cookie, removed, cause } = changeInfo;
   // Ignore the transient removal event that precedes an overwrite
   if (removed && cause === 'overwrite') return;
-  // Ignore Incognito/Private/Container cookie stores so private browsing does not clobber normal Proxy-Cheap auth
+  // Ignore Incognito/Private/Container cookie stores so private browsing does not clobber normal auth
   if (!isDefaultCookieStore(cookie.storeId)) return;
-  if (
-    cookie.name === PROXY_CHEAP_COOKIE_NAME &&
-    cookie.domain.includes('proxy-cheap.com')
-  ) {
-    void withStateLock(async () => {
-      const state = await getState();
-      const pcProvider = state.providers.find((p) => p.type === 'proxy-cheap' && p.enabled);
-      if (!pcProvider) return;
-      const { nextState } = await syncSingleProvider(state, pcProvider.id);
-      await commitState(nextState, true);
-    });
-  }
+
+  void withStateLock(async () => {
+    const state = await getState();
+    const matchingProviders = findMatchingCookieProviders(cookie, state.providers);
+    if (matchingProviders.length === 0) return;
+    let nextState = state;
+    for (const provider of matchingProviders) {
+      const synced = await syncSingleProvider(nextState, provider.id);
+      nextState = synced.nextState;
+    }
+    await commitState(nextState, true);
+  });
 });
 
 function toggleLastActiveState(state: AppState): AppState {
@@ -910,22 +913,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_PROVIDER': {
-            if (msg.provider.type === 'subscription') {
-              const rawUrl = msg.provider.subscriptionUrl?.trim() ?? '';
-              try {
-                const parsed = new URL(rawUrl);
-                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-                  sendResponse({
-                    ok: false,
-                    state,
-                    error: 'Subscription URL must start with http:// or https://',
-                  });
-                  return;
-                }
-              } catch {
-                sendResponse({ ok: false, state, error: 'Invalid subscription URL' });
-                return;
-              }
+            const validationError = validateProviderAccount(msg.provider);
+            if (validationError) {
+              sendResponse({ ok: false, state, error: validationError });
+              return;
             }
             const sanitizedProvider = {
               ...msg.provider,

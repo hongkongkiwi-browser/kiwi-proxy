@@ -43,7 +43,7 @@ export const DEFAULT_STATE: AppState = {
   pacScripts: [],
   autoSwitchRules: [],
   ruleSubscriptions: [],
-  providers: [DEFAULT_PROXY_CHEAP_PROVIDER],
+  providers: [],
   active: {
     mode: 'direct',
     autoSwitchFallbackId: 'direct',

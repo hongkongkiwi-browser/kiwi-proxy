@@ -39,6 +39,9 @@ ffManifest.browser_specific_settings = {
   gecko: {
     id: 'kiwi-proxy@hongkongkiwi.org',
     strict_min_version: '115.0',
+    data_collection_permissions: {
+      required: ['none'],
+    },
   },
   gecko_android: {
     strict_min_version: '120.0',

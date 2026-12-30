@@ -21,7 +21,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import { getProviderAdapter, listProviderAdapters } from '../providers/index';
 import { isExtensionAllowedIncognito, isFirefoxProxyApi, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
@@ -53,10 +53,21 @@ import type {
 } from '../shared/types';
 
 type Section = 'proxies' | 'providers' | 'rules' | 'pac' | 'bypass' | 'settings';
+const VALID_SECTIONS: Section[] = ['proxies', 'providers', 'rules', 'pac', 'bypass', 'settings'];
+
+function getInitialSection(): Section {
+  try {
+    const param = new URLSearchParams(window.location.search).get('section') as Section | null;
+    if (param && VALID_SECTIONS.includes(param)) return param;
+  } catch {
+    // Ignore invalid URLSearchParams environments
+  }
+  return 'proxies';
+}
 
 export function Options(): React.ReactElement {
   const [state, setState] = useState<AppState | null>(null);
-  const [section, setSection] = useState<Section>('proxies');
+  const [section, setSection] = useState<Section>(getInitialSection);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
@@ -395,6 +406,30 @@ export function Options(): React.ReactElement {
     }
   };
 
+  const addBuiltInProvider = async (adapterType: ProviderAccount['type']) => {
+    const adapter = getProviderAdapter(adapterType);
+    if (!adapter) return;
+    if (adapter.singleton && state?.providers.some((p) => p.type === adapter.type)) {
+      notify(`${adapter.displayName} is already configured`);
+      return;
+    }
+    const provider: ProviderAccount = {
+      id: adapter.singleton ? `provider-${adapter.type}` : generateId('prov'),
+      type: adapter.type,
+      name: adapter.displayName,
+      enabled: true,
+      autoSyncMinutes: adapter.defaultAutoSyncMinutes,
+    };
+    const r = await sendRuntimeMessage({ type: 'SAVE_PROVIDER', provider });
+    if (r.ok && r.state) {
+      setState(r.state);
+      notify(`Added provider ${provider.name}`);
+      void syncProvider(provider.id);
+    } else {
+      notify(r.error || 'Failed to add provider');
+    }
+  };
+
   const addSubscriptionProvider = async () => {
     const name = newSubName.trim();
     const url = newSubUrl.trim();
@@ -633,7 +668,7 @@ export function Options(): React.ReactElement {
               <div>
                 <h1 className="page-title">Proxies</h1>
                 <p className="page-sub">
-                  Manage synced Proxy-Cheap proxies, subscriptions, and custom manual proxies.
+                  Manage manual proxies, imported lists, and proxies synced from optional providers.
                 </p>
               </div>
               <button
@@ -846,8 +881,8 @@ export function Options(): React.ReactElement {
 
               {filteredProxies.length === 0 ? (
                 <div className="empty-state">
-                  No proxies yet. Sync your Proxy-Cheap account under <strong>Providers</strong> or
-                  add a custom proxy above.
+                  No proxies yet. Add a custom proxy above, import a list/cURL below, or connect an
+                  optional provider in <strong>Providers</strong>.
                 </div>
               ) : (
                 <table className="table">
@@ -942,9 +977,11 @@ export function Options(): React.ReactElement {
                           </td>
                           <td>
                             <span
-                              className={`pill ${p.source === 'proxy-cheap' ? 'pill-green' : 'pill-blue'}`}
+                              className={`pill ${p.source !== 'manual' ? 'pill-green' : 'pill-blue'}`}
                             >
-                              {p.source}
+                              {p.source === 'manual'
+                                ? 'Manual'
+                                : getProviderAdapter(p.source)?.displayName ?? p.source}
                             </span>
                           </td>
                           <td>
@@ -1052,137 +1089,213 @@ export function Options(): React.ReactElement {
               <div>
                 <h1 className="page-title">Proxy Providers</h1>
                 <p className="page-sub">
-                  Auto-populate and keep proxies updated from Proxy-Cheap and URL/API subscriptions.
+                  Optional: connect pluggable proxy providers or URL/API subscriptions to auto-sync
+                  proxies. KiwiProxy works standalone with manual proxies, PAC scripts, and
+                  Auto-Switch rules even with no providers configured.
                 </p>
               </div>
             </div>
 
-            {state.providers.map((prov) => (
-              <div className="card" key={prov.id}>
-                <div className="card-title">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span>{prov.name}</span>
-                    <span className={`pill ${prov.authenticated ? 'pill-green' : 'pill-amber'}`}>
-                      {prov.authenticated ? 'Connected' : 'Not Connected'}
-                    </span>
-                    <span className="pill">{prov.proxyCount ?? 0} proxies</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {prov.type === 'proxy-cheap' && (
+            {state.providers.length === 0 && (
+              <div className="card">
+                <div className="empty-state" style={{ padding: '14px 8px' }}>
+                  No providers configured — running in standalone mode. Add an optional provider
+                  plugin or URL subscription below whenever you want automatic proxy syncing.
+                </div>
+              </div>
+            )}
+
+            {state.providers.map((prov) => {
+              const adapter = getProviderAdapter(prov.type);
+              return (
+                <div className="card" key={prov.id}>
+                  <div className="card-title">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span>{prov.name}</span>
+                      <span className={`pill ${prov.authenticated ? 'pill-green' : 'pill-amber'}`}>
+                        {prov.authenticated ? 'Connected' : 'Not Connected'}
+                      </span>
+                      <span className="pill">{prov.proxyCount ?? 0} proxies</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {adapter?.loginUrl && (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => chrome.tabs.create({ url: adapter.loginUrl! })}
+                        >
+                          Login on {adapter.displayName} <ExternalLink size={12} />
+                        </button>
+                      )}
                       <button
-                        className="btn btn-sm"
-                        onClick={() => chrome.tabs.create({ url: PROXY_CHEAP_APP_URL })}
+                        className="btn btn-sm btn-primary"
+                        disabled={syncingId === prov.id}
+                        onClick={() => void syncProvider(prov.id)}
                       >
-                        Login on Proxy-Cheap <ExternalLink size={12} />
+                        <RefreshCw size={12} className={syncingId === prov.id ? 'spin' : ''} />
+                        Sync Now
                       </button>
-                    )}
-                    <button
-                      className="btn btn-sm btn-primary"
-                      disabled={syncingId === prov.id}
-                      onClick={() => void syncProvider(prov.id)}
-                    >
-                      <RefreshCw size={12} className={syncingId === prov.id ? 'spin' : ''} />
-                      Sync Now
-                    </button>
-                    {prov.type !== 'proxy-cheap' && (
                       <button
                         className="btn btn-sm btn-danger"
                         onClick={() => void deleteProvider(prov.id)}
+                        title="Remove provider and its synced proxies"
                       >
                         <Trash2 size={12} />
                       </button>
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10 }}>
+                    {prov.type === 'subscription'
+                      ? `URL: ${prov.subscriptionUrl}`
+                      : adapter?.description ?? 'Configured proxy provider.'}
+                    {prov.lastSyncedAt && (
+                      <div>Last synced: {new Date(prov.lastSyncedAt).toLocaleString()}</div>
+                    )}
+                    {prov.lastError && (
+                      <div style={{ color: '#fca5a5', marginTop: 4 }}>{prov.lastError}</div>
                     )}
                   </div>
-                </div>
 
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10 }}>
-                  {prov.type === 'proxy-cheap'
-                    ? 'Automatically uses your browser login session on app.proxy-cheap.com and re-syncs whenever you log in or on schedule.'
-                    : `URL: ${prov.subscriptionUrl}`}
-                  {prov.lastSyncedAt && (
-                    <div>Last synced: {new Date(prov.lastSyncedAt).toLocaleString()}</div>
-                  )}
-                  {prov.lastError && (
-                    <div style={{ color: '#fca5a5', marginTop: 4 }}>{prov.lastError}</div>
-                  )}
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>Auto-sync Interval (minutes)</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={5}
+                        value={
+                          providerDrafts[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes)
+                        }
+                        onChange={(e) =>
+                          setProviderDrafts((prev) => ({
+                            ...prev,
+                            [prov.id]: {
+                              autoSyncMinutes: e.target.value,
+                              token: prev[prov.id]?.token ?? prov.token ?? '',
+                            },
+                          }))
+                        }
+                        onBlur={() => {
+                          const draft = providerDrafts[prov.id];
+                          if (!draft) return;
+                          const nextMinutes = Math.max(
+                            5,
+                            Math.floor(Number(draft.autoSyncMinutes)) || 15
+                          );
+                          setProviderDrafts((prev) => ({
+                            ...prev,
+                            [prov.id]: { ...draft, autoSyncMinutes: String(nextMinutes) },
+                          }));
+                          if (nextMinutes !== prov.autoSyncMinutes) {
+                            void updateProvider({ ...prov, autoSyncMinutes: nextMinutes });
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>
+                        {adapter?.authKind === 'cookie-or-token'
+                          ? 'Optional Bearer Token Override'
+                          : 'Optional Authorization Token'}
+                      </label>
+                      <input
+                        className="input"
+                        type="password"
+                        placeholder={
+                          adapter?.authKind === 'cookie-or-token'
+                            ? 'Leave blank to use browser session cookie'
+                            : 'Optional Bearer / API token'
+                        }
+                        value={providerDrafts[prov.id]?.token ?? prov.token ?? ''}
+                        onChange={(e) =>
+                          setProviderDrafts((prev) => ({
+                            ...prev,
+                            [prov.id]: {
+                              autoSyncMinutes:
+                                prev[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes),
+                              token: e.target.value,
+                            },
+                          }))
+                        }
+                        onBlur={() => {
+                          const draft = providerDrafts[prov.id];
+                          if (!draft) return;
+                          const nextToken = draft.token.trim() || undefined;
+                          if (nextToken !== (prov.token || undefined)) {
+                            void updateProvider({ ...prov, token: nextToken });
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={prov.enabled}
+                      onChange={(e) =>
+                        void updateProvider({ ...prov, enabled: e.target.checked })
+                      }
+                    />
+                    <span>Enable automatic background sync for this provider</span>
+                  </label>
                 </div>
+              );
+            })}
 
-                <div className="grid-2">
-                  <div className="field">
-                    <label>Auto-sync Interval (minutes)</label>
-                    <input
-                      className="input"
-                      type="number"
-                      min={5}
-                      value={
-                        providerDrafts[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes)
-                      }
-                      onChange={(e) =>
-                        setProviderDrafts((prev) => ({
-                          ...prev,
-                          [prov.id]: {
-                            autoSyncMinutes: e.target.value,
-                            token: prev[prov.id]?.token ?? prov.token ?? '',
-                          },
-                        }))
-                      }
-                      onBlur={() => {
-                        const draft = providerDrafts[prov.id];
-                        if (!draft) return;
-                        const nextMinutes = Math.max(
-                          5,
-                          Math.floor(Number(draft.autoSyncMinutes)) || 15
-                        );
-                        setProviderDrafts((prev) => ({
-                          ...prev,
-                          [prov.id]: { ...draft, autoSyncMinutes: String(nextMinutes) },
-                        }));
-                        if (nextMinutes !== prov.autoSyncMinutes) {
-                          void updateProvider({ ...prov, autoSyncMinutes: nextMinutes });
-                        }
-                      }}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Optional Bearer Token Override</label>
-                    <input
-                      className="input"
-                      type="password"
-                      placeholder="Leave blank to use browser session cookie"
-                      value={providerDrafts[prov.id]?.token ?? prov.token ?? ''}
-                      onChange={(e) =>
-                        setProviderDrafts((prev) => ({
-                          ...prev,
-                          [prov.id]: {
-                            autoSyncMinutes:
-                              prev[prov.id]?.autoSyncMinutes ?? String(prov.autoSyncMinutes),
-                            token: e.target.value,
-                          },
-                        }))
-                      }
-                      onBlur={() => {
-                        const draft = providerDrafts[prov.id];
-                        if (!draft) return;
-                        const nextToken = draft.token.trim() || undefined;
-                        if (nextToken !== (prov.token || undefined)) {
-                          void updateProvider({ ...prov, token: nextToken });
-                        }
-                      }}
-                    />
-                  </div>
+            {listProviderAdapters().some((a) => a.type !== 'subscription') && (
+              <div className="card">
+                <div className="card-title">Available Provider Plugins</div>
+                <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+                  Enable any built-in provider plugin below, or add any third-party provider via
+                  URL Subscription.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {listProviderAdapters()
+                    .filter((adapter) => adapter.type !== 'subscription')
+                    .map((adapter) => {
+                      const alreadyAdded =
+                        Boolean(adapter.singleton) &&
+                        state.providers.some((p) => p.type === adapter.type);
+                      return (
+                        <div
+                          key={adapter.type}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 12,
+                            padding: '10px 12px',
+                            border: '1px solid var(--border)',
+                            borderRadius: 'var(--radius)',
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: 13 }}>
+                              {adapter.displayName}
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                              {adapter.description}
+                            </div>
+                          </div>
+                          <button
+                            className={`btn btn-sm ${alreadyAdded ? '' : 'btn-primary'}`}
+                            disabled={alreadyAdded}
+                            onClick={() => void addBuiltInProvider(adapter.type)}
+                          >
+                            {alreadyAdded ? (
+                              'Added'
+                            ) : (
+                              <>
+                                <Plus size={13} /> Add {adapter.displayName}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                 </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                  <input
-                    type="checkbox"
-                    checked={prov.enabled}
-                    onChange={(e) =>
-                      void updateProvider({ ...prov, enabled: e.target.checked })
-                    }
-                  />
-                  <span>Enable automatic background sync for this provider</span>
-                </label>
               </div>
-            ))}
+            )}
 
             <div className="card">
               <div className="card-title">Add URL Subscription / External Proxy API</div>

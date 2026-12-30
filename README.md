@@ -2,7 +2,7 @@
 
 Open-source, privacy-first, **Incognito-proof** Manifest V3 proxy manager for **all major Chromium and Firefox/Gecko browsers**.
 
-Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in closed-source proxy extensions, with **zero telemetry** and first-class **Proxy-Cheap auto-login & auto-sync**.
+Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in closed-source proxy extensions, with **zero telemetry**, **standalone-first** operation (no provider account required), and a **pluggable provider system** for optional auto-syncing.
 
 ## Supported Browsers
 
@@ -14,8 +14,7 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 
 ## Features
 
-- **Proxy-Cheap Auto-Login & Auto-Sync**: Log in on `app.proxy-cheap.com` and KiwiProxy automatically populates and refreshes all your active proxies (including credentials, country flags, and proxy types) on startup, cookie login/logout, and scheduled intervals.
-- **Pluggable Providers**: Add URL subscriptions / API proxy lists (Webshare, IPRoyal, Smartproxy/Decodo, or custom JSON/text endpoints) with automatic periodic sync.
+- **Standalone-First & Pluggable Providers**: Works out of the box with zero provider accounts — add manual proxies, PAC scripts, or Auto-Switch rules directly. Optionally enable built-in provider plugins (such as **Proxy-Cheap** auto-login/auto-sync) or add any **URL / API Subscription** (Webshare, IPRoyal, Smartproxy/Decodo, or custom JSON/CSV/text endpoints) with automatic periodic sync.
 - **Incognito & Private Window Safe**: Top-level synchronous MV3 `webRequest.onAuthRequired` with loop protection and guaranteed `try/finally` callback resolution — never hangs Incognito/Private tabs.
 - **Normal vs Incognito/Private Scopes**: Share your proxy with Incognito/Private windows, restrict to Normal windows only, or configure a dedicated Incognito override (e.g., always DIRECT or a separate proxy).
 - **Auto-Switch Rules & Subscriptions**: Route domains, wildcards, exact hosts, regex patterns, and remote AutoProxy / GFWList / SwitchyOmega / domain lists to different proxies or DIRECT.
@@ -52,8 +51,14 @@ npm install
 npm run typecheck
 npm test
 npm run build
-npm run pack:release
+npm run pack
+npm run pack:source
 ```
+
+## Privacy & Store Submission
+
+- Privacy Policy: [PRIVACY.md](./PRIVACY.md)
+- Store Submission Checklist & Listing Copy: [STORE_LISTING.md](./STORE_LISTING.md)
 
 ## License
 

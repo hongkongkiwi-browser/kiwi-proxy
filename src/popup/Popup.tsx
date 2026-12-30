@@ -15,7 +15,7 @@ import {
   Sliders,
   Star,
 } from 'lucide-react';
-import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import { getProviderAdapter } from '../providers/index';
 import { isExtensionAllowedIncognito, isFirefoxProxyApi, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
@@ -35,7 +35,7 @@ import type {
   ProxyProfile,
 } from '../shared/types';
 
-type FilterTab = 'all' | 'favorites' | 'proxy-cheap' | 'manual' | 'pac';
+type FilterTab = 'all' | 'favorites' | 'synced' | 'manual' | 'pac';
 
 export function Popup(): React.ReactElement {
   const [state, setState] = useState<AppState | null>(null);
@@ -92,8 +92,13 @@ export function Popup(): React.ReactElement {
     return state.pacScripts.find((p) => p.id === state.active.pacId) ?? null;
   }, [state]);
 
-  const pcProvider = useMemo(
-    () => state?.providers.find((p) => p.type === 'proxy-cheap') ?? null,
+  const configuredProviders = useMemo(() => state?.providers ?? [], [state]);
+  const hasEnabledProviders = useMemo(
+    () => configuredProviders.some((p) => p.enabled),
+    [configuredProviders]
+  );
+  const syncedProxyCount = useMemo(
+    () => (state?.proxies ?? []).filter((p) => p.source !== 'manual').length,
     [state]
   );
 
@@ -140,7 +145,7 @@ export function Popup(): React.ReactElement {
     return [...state.proxies]
       .filter((p) => {
         if (tab === 'favorites' && !p.favorite) return false;
-        if (tab === 'proxy-cheap' && p.source !== 'proxy-cheap') return false;
+        if (tab === 'synced' && p.source === 'manual') return false;
         if (tab === 'manual' && p.source === 'proxy-cheap') return false;
         if (countryFilter && (p.countryCode ?? '').toUpperCase() !== countryFilter) return false;
         if (!q) return true;
@@ -344,8 +349,8 @@ export function Popup(): React.ReactElement {
     chrome.runtime.openOptionsPage();
   };
 
-  const openProxyCheapLogin = () => {
-    chrome.tabs.create({ url: PROXY_CHEAP_APP_URL });
+  const openProviderLogin = (url: string) => {
+    chrome.tabs.create({ url });
   };
 
   if (!state) {
@@ -362,15 +367,17 @@ export function Popup(): React.ReactElement {
           <span>KiwiProxy</span>
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          <button
-            className="btn btn-sm"
-            onClick={handleSync}
-            disabled={syncing}
-            title="Sync Proxy-Cheap & Subscriptions"
-          >
-            <RefreshCw size={12} className={syncing ? 'spin' : ''} />
-            Sync
-          </button>
+          {hasEnabledProviders && (
+            <button
+              className="btn btn-sm"
+              onClick={handleSync}
+              disabled={syncing}
+              title="Sync enabled proxy providers"
+            >
+              <RefreshCw size={12} className={syncing ? 'spin' : ''} />
+              Sync
+            </button>
+          )}
           <button className="btn btn-sm" onClick={openOptions} title="Open Full Manager">
             <Settings size={12} />
             Manage
@@ -500,26 +507,52 @@ export function Popup(): React.ReactElement {
         )}
       </div>
 
-      {/* Proxy-Cheap Account Bar */}
-      {pcProvider && (
+      {/* Optional Provider Status Bar (only shown when at least one provider is configured) */}
+      {configuredProviders.length > 0 && (
         <div className="quick-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }} title={pcProvider.lastError || undefined}>
-            <span className={`pill ${pcProvider.authenticated ? 'pill-green' : 'pill-amber'}`}>
-              {pcProvider.authenticated ? 'Proxy-Cheap' : 'Not Logged In'}
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}
+            title={configuredProviders
+              .map((p) => `${p.name}: ${p.lastError || (p.authenticated ? 'Connected' : 'Not Connected')}`)
+              .join('\n')}
+          >
+            <span
+              className={`pill ${
+                configuredProviders.some((p) => p.authenticated) ? 'pill-green' : 'pill-amber'
+              }`}
+            >
+              {configuredProviders.length === 1
+                ? configuredProviders[0].authenticated
+                  ? configuredProviders[0].name
+                  : `${configuredProviders[0].name} · Off`
+                : `${configuredProviders.filter((p) => p.authenticated).length}/${configuredProviders.length} Providers`}
             </span>
-            <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {pcProvider.authenticated
-                ? `${pcProvider.proxyCount ?? 0} active`
-                : 'Log in to auto-populate'}
+            <span
+              style={{
+                color: 'var(--text-muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {syncedProxyCount > 0
+                ? `${syncedProxyCount} synced`
+                : configuredProviders[0].lastError
+                  ? configuredProviders[0].lastError
+                  : 'Click Sync or Manage'}
             </span>
           </div>
-          {!pcProvider.authenticated ? (
-            <button className="btn btn-sm btn-primary" onClick={openProxyCheapLogin}>
-              Login <ExternalLink size={11} />
+          {configuredProviders.length === 1 && getProviderAdapter(configuredProviders[0].type)?.loginUrl ? (
+            <button
+              className={`btn btn-sm ${!configuredProviders[0].authenticated ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => openProviderLogin(getProviderAdapter(configuredProviders[0].type)!.loginUrl!)}
+              title={`Open ${configuredProviders[0].name} Dashboard`}
+            >
+              {!configuredProviders[0].authenticated ? 'Login' : 'Dashboard'} <ExternalLink size={11} />
             </button>
           ) : (
-            <button className="btn btn-ghost btn-sm" onClick={openProxyCheapLogin} title="Open Proxy-Cheap Dashboard">
-              Dashboard <ExternalLink size={11} />
+            <button className="btn btn-ghost btn-sm" onClick={openOptions} title="Manage Providers">
+              Providers
             </button>
           )}
         </div>
@@ -622,7 +655,7 @@ export function Popup(): React.ReactElement {
           [
             ['all', `All (${state.proxies.length})`],
             ['favorites', '★ Favs'],
-            ['proxy-cheap', 'Proxy-Cheap'],
+            ...(syncedProxyCount > 0 ? ([['synced', `Synced (${syncedProxyCount})`]] as Array<[FilterTab, string]>) : []),
             ['manual', 'Custom'],
             ['pac', `PAC (${state.pacScripts.length})`],
           ] as Array<[FilterTab, string]>
@@ -673,7 +706,8 @@ export function Popup(): React.ReactElement {
           )
         ) : filteredProxies.length === 0 ? (
           <div className="empty-state">
-            No proxies found. Log in to Proxy-Cheap or click <strong>Manage</strong> to add custom proxies.
+            No proxies configured yet. Click <strong>Manage</strong> to add custom proxies, import a
+            list, or connect an optional provider.
           </div>
         ) : (
           filteredProxies.map((p) => {

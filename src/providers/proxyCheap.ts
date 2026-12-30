@@ -149,7 +149,16 @@ async function fetchProxyCheapPage(
 export const proxyCheapProvider: ProxyProviderAdapter = {
   type: 'proxy-cheap',
   displayName: 'Proxy-Cheap',
+  description:
+    'Syncs your active Proxy-Cheap proxies automatically using your browser session on app.proxy-cheap.com or an optional Bearer token.',
+  authKind: 'cookie-or-token',
+  defaultAutoSyncMinutes: 15,
   loginUrl: PROXY_CHEAP_APP_URL,
+  singleton: true,
+  cookieWatch: {
+    cookieName: PROXY_CHEAP_COOKIE_NAME,
+    domainIncludes: 'proxy-cheap.com',
+  },
 
   async fetchProxies(account: ProviderAccount): Promise<ProviderFetchResult> {
     const token = account.token?.trim() || (await getProxyCheapCookieToken());

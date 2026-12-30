@@ -6,7 +6,14 @@ import {
   resolveFirefoxProxyRequest,
 } from '../../background/firefoxProxy';
 import { applyProxyState } from '../../background/proxy';
-import { mergeProviderProxies, syncSingleProvider } from '../../providers/index';
+import {
+  findMatchingCookieProviders,
+  getProviderAdapter,
+  listProviderAdapters,
+  mergeProviderProxies,
+  syncSingleProvider,
+  validateProviderAccount,
+} from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { isDefaultCookieStore } from '../browser';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
@@ -1337,5 +1344,100 @@ describe('Round 1 audit hardening regressions', () => {
     // Unrelated JSON objects/arrays must be rejected instead of silently succeeding
     expect(() => parseBackupJson('[]', DEFAULT_STATE)).toThrow();
     expect(() => parseBackupJson('{"hello":"world"}', DEFAULT_STATE)).toThrow();
+  });
+});
+
+describe('Pluggable provider registry & standalone defaults', () => {
+  it('starts in standalone mode with zero pre-configured providers', () => {
+    expect(DEFAULT_STATE.providers).toEqual([]);
+  });
+
+  it('registers built-in provider adapters and exposes metadata for plugin UI', () => {
+    const adapters = listProviderAdapters();
+    const types = adapters.map((a) => a.type);
+    expect(types).toContain('proxy-cheap');
+    expect(types).toContain('subscription');
+
+    const pc = getProviderAdapter('proxy-cheap');
+    expect(pc?.singleton).toBe(true);
+    expect(pc?.authKind).toBe('cookie-or-token');
+    expect(pc?.cookieWatch?.cookieName).toBe('JWTproduction');
+
+    const sub = getProviderAdapter('subscription');
+    expect(sub?.authKind).toBe('url-and-optional-token');
+  });
+
+  it('validates provider accounts via adapter validateConfig hook', () => {
+    expect(
+      validateProviderAccount({
+        id: 'sub-bad',
+        type: 'subscription',
+        name: 'Bad Sub',
+        enabled: true,
+        autoSyncMinutes: 30,
+        subscriptionUrl: 'ftp://example.com/list.txt',
+      })
+    ).toContain('http:// or https://');
+
+    expect(
+      validateProviderAccount({
+        id: 'sub-ok',
+        type: 'subscription',
+        name: 'Good Sub',
+        enabled: true,
+        autoSyncMinutes: 30,
+        subscriptionUrl: 'https://example.com/list.txt',
+      })
+    ).toBeNull();
+
+    expect(
+      validateProviderAccount({
+        id: 'pc-1',
+        type: 'proxy-cheap',
+        name: 'Proxy-Cheap',
+        enabled: true,
+        autoSyncMinutes: 15,
+      })
+    ).toBeNull();
+  });
+
+  it('matches cookie changes only against enabled providers with matching cookieWatch', () => {
+    const providers = [
+      {
+        id: 'provider-proxy-cheap',
+        type: 'proxy-cheap' as const,
+        name: 'Proxy-Cheap',
+        enabled: true,
+        autoSyncMinutes: 15,
+      },
+      {
+        id: 'sub-1',
+        type: 'subscription' as const,
+        name: 'Sub',
+        enabled: true,
+        autoSyncMinutes: 30,
+        subscriptionUrl: 'https://example.com/proxies.txt',
+      },
+    ];
+    expect(
+      findMatchingCookieProviders(
+        { name: 'JWTproduction', domain: '.proxy-cheap.com' },
+        providers
+      ).map((p) => p.id)
+    ).toEqual(['provider-proxy-cheap']);
+
+    expect(
+      findMatchingCookieProviders(
+        { name: 'OTHER', domain: '.proxy-cheap.com' },
+        providers
+      )
+    ).toEqual([]);
+
+    expect(
+      findMatchingCookieProviders(
+        { name: 'JWTproduction', domain: '.proxy-cheap.com' },
+        [{ ...providers[0], enabled: false }]
+      )
+    ).toEqual([]);
   });
 });
