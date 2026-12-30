@@ -66,6 +66,7 @@ async function commitState(next: AppState, reapplyProxy = false): Promise<AppSta
 }
 
 async function scheduleSyncAlarm(state: AppState): Promise<void> {
+  if (!chrome.alarms) return;
   await chrome.alarms.clear(SYNC_ALARM_NAME);
   if (!state.settings.autoSyncEnabled) return;
   const intervals: number[] = [];
@@ -457,33 +458,37 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 // 3. Periodic auto-sync alarm (only sync providers & rule lists whose interval has elapsed)
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC_ALARM_NAME) {
-    void syncAllProviders(true);
-    void syncAllRuleSubscriptions(true);
-  }
-});
+if (chrome.alarms?.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === SYNC_ALARM_NAME) {
+      void syncAllProviders(true);
+      void syncAllRuleSubscriptions(true);
+    }
+  });
+}
 
 // 4. Auto-detect cookie-based provider login/logout via cookie changes (default cookie store only)
-chrome.cookies.onChanged.addListener((changeInfo) => {
-  const { cookie, removed, cause } = changeInfo;
-  // Ignore the transient removal event that precedes an overwrite
-  if (removed && cause === 'overwrite') return;
-  // Ignore Incognito/Private/Container cookie stores so private browsing does not clobber normal auth
-  if (!isDefaultCookieStore(cookie.storeId)) return;
+if (chrome.cookies?.onChanged) {
+  chrome.cookies.onChanged.addListener((changeInfo) => {
+    const { cookie, removed, cause } = changeInfo;
+    // Ignore the transient removal event that precedes an overwrite
+    if (removed && cause === 'overwrite') return;
+    // Ignore Incognito/Private/Container cookie stores so private browsing does not clobber normal auth
+    if (!isDefaultCookieStore(cookie.storeId)) return;
 
-  void withStateLock(async () => {
-    const state = await getState();
-    const matchingProviders = findMatchingCookieProviders(cookie, state.providers);
-    if (matchingProviders.length === 0) return;
-    let nextState = state;
-    for (const provider of matchingProviders) {
-      const synced = await syncSingleProvider(nextState, provider.id);
-      nextState = synced.nextState;
-    }
-    await commitState(nextState, true);
+    void withStateLock(async () => {
+      const state = await getState();
+      const matchingProviders = findMatchingCookieProviders(cookie, state.providers);
+      if (matchingProviders.length === 0) return;
+      let nextState = state;
+      for (const provider of matchingProviders) {
+        const synced = await syncSingleProvider(nextState, provider.id);
+        nextState = synced.nextState;
+      }
+      await commitState(nextState, true);
+    });
   });
-});
+}
 
 function toggleLastActiveState(state: AppState): AppState {
   if (state.active.mode !== 'direct') {

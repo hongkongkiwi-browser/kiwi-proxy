@@ -123,7 +123,8 @@ export type ProxyControlStatus =
   | 'controlled_by_this_extension'
   | 'controllable_by_this_extension'
   | 'controlled_by_other_extensions'
-  | 'not_controllable';
+  | 'not_controllable'
+  | 'native_bridge_required';
 
 export interface AppState {
   proxies: ProxyProfile[];

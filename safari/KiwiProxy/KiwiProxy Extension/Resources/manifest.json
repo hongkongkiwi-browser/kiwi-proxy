@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "KiwiProxy — Open Proxy Manager",
+  "short_name": "KiwiProxy",
+  "version": "1.10.0",
+  "description": "Open-source MV3 proxy manager with Auto-Switch rules, PAC scripts, Incognito overrides, WebRTC protection, and pluggable providers.",
+  "permissions": [
+    "alarms",
+    "contextMenus",
+    "cookies",
+    "storage",
+    "tabs",
+    "unlimitedStorage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "KiwiProxy",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html"
+  },
+  "commands": {
+    "toggle-proxy": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Toggle proxy connection on or off"
+    },
+    "rotate-proxy": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "Alt+Shift+R"
+      },
+      "description": "Switch to the next proxy in your list"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

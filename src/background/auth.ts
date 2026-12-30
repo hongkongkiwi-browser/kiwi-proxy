@@ -167,7 +167,7 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
       { urls: ['<all_urls>'] },
       ['blocking']
     );
-  } else {
+  } else if (typeof chrome !== 'undefined' && chrome.webRequest?.onAuthRequired?.addListener) {
     chrome.webRequest.onAuthRequired.addListener(
       (details, callback) => {
         if (!callback) return;
@@ -196,6 +196,6 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
     );
   }
 
-  chrome.webRequest.onCompleted.addListener(clearRequest, { urls: ['<all_urls>'] });
-  chrome.webRequest.onErrorOccurred.addListener(clearRequest, { urls: ['<all_urls>'] });
+  chrome?.webRequest?.onCompleted?.addListener(clearRequest, { urls: ['<all_urls>'] });
+  chrome?.webRequest?.onErrorOccurred?.addListener(clearRequest, { urls: ['<all_urls>'] });
 }

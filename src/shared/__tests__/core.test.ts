@@ -5,7 +5,7 @@ import {
   buildFirefoxProxyInfo,
   resolveFirefoxProxyRequest,
 } from '../../background/firefoxProxy';
-import { applyProxyState } from '../../background/proxy';
+import { applyProxyState, getProxyControlStatus } from '../../background/proxy';
 import {
   findMatchingCookieProviders,
   getProviderAdapter,
@@ -15,7 +15,7 @@ import {
   validateProviderAccount,
 } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
-import { isDefaultCookieStore } from '../browser';
+import { hasBrowserProxyApi, isDefaultCookieStore, sendSafariNativeMessage } from '../browser';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl, proxyToPacString } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
@@ -1439,5 +1439,29 @@ describe('Pluggable provider registry & standalone defaults', () => {
         [{ ...providers[0], enabled: false }]
       )
     ).toEqual([]);
+  });
+
+  it('detects missing browser proxy API on Safari and falls back cleanly', async () => {
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    const prevBrowser = (globalThis as Record<string, unknown>).browser;
+    try {
+      (globalThis as Record<string, unknown>).chrome = { runtime: {} };
+      (globalThis as Record<string, unknown>).browser = { runtime: {} };
+      expect(hasBrowserProxyApi()).toBe(false);
+      expect(await getProxyControlStatus()).toBe('native_bridge_required');
+
+      const sendNativeMessage = vi.fn().mockResolvedValue({ ok: true, mode: 'scaffold' });
+      (globalThis as Record<string, unknown>).browser = {
+        runtime: { sendNativeMessage },
+      };
+      const res = await sendSafariNativeMessage({ action: 'syncProxyState' });
+      expect(sendNativeMessage).toHaveBeenCalledWith('application.id', {
+        action: 'syncProxyState',
+      });
+      expect(res).toEqual({ ok: true, mode: 'scaffold' });
+    } finally {
+      (globalThis as Record<string, unknown>).chrome = prevChrome;
+      (globalThis as Record<string, unknown>).browser = prevBrowser;
+    }
   });
 });

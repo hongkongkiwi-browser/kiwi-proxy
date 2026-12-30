@@ -10,7 +10,7 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 |---|---|---|---|
 | **Chromium** | Chrome, Ungoogled Chromium, Brave, Edge, Opera, Vivaldi, Arc, Dia, Thorium, Helium | `kiwi-proxy.crx` / `kiwi-proxy.zip` | Signed CRX3 (fixed ID) + unpacked/store ZIP. Enable **Allow in Incognito** under `chrome://extensions`. |
 | **Firefox / Gecko** | Firefox (115+), LibreWolf, Zen, Floorp, Waterfox, Mullvad, Firefox Android (120+) | `kiwi-proxy-firefox.xpi` | Native `browser.proxy.onRequest` routing, native SOCKS5 username/password auth + remote DNS (`proxyDNS`), and Private Window overrides. |
-| **Safari** | Safari (macOS/iOS) | *Not supported* | Apple's Safari WebExtensions do not expose `browser.proxy` / `chrome.proxy` APIs (proxy settings on macOS/iOS require a native Network Extension). |
+| **Safari** | Safari (macOS) | `safari/KiwiProxy` *(scaffold)* | Xcode Safari WebExtension scaffold + Swift native bridge (`SafariWebExtensionHandler.swift`) ready for a future Apple `NetworkExtension` (`NEAppProxyProvider` / `NETunnelProviderManager`) target. Apple does not expose `browser.proxy` to Safari WebExtensions. |
 
 ## Features
 
@@ -44,6 +44,12 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 2. Open `about:addons` → gear icon → **Install Add-on From File…** (or `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** for unsigned builds).
 3. Enable **Run in Private Windows** in the add-on's settings.
 
+### Safari (macOS — Local Xcode Scaffold)
+1. Run `npm run build:safari` on macOS (requires Xcode) to regenerate `safari/KiwiProxy/KiwiProxy.xcodeproj`.
+2. Open `safari/KiwiProxy/KiwiProxy.xcodeproj` in Xcode and run the **KiwiProxy** macOS target.
+3. In Safari, enable **Safari → Settings → Advanced → Show features for web developers**, then **Develop → Allow Unsigned Extensions**, and enable **KiwiProxy** under **Safari → Settings → Extensions**.
+4. Note: Because Apple does not expose `browser.proxy` to Safari WebExtensions, the Safari scaffold supports full proxy/provider management, Auto-Switch/PAC configuration, backup/restore, and sends `syncProxyState` payloads to `SafariWebExtensionHandler.swift` (ready to be wired to a future Apple `NetworkExtension` target when shipping to the Mac App Store).
+
 ## Development
 
 ```bash
@@ -53,6 +59,7 @@ npm test
 npm run build
 npm run pack
 npm run pack:source
+npm run build:safari   # macOS + Xcode only
 ```
 
 ## Privacy & Store Submission

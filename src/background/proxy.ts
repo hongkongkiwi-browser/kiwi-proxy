@@ -1,7 +1,9 @@
 import {
   getFirefoxBrowser,
+  hasBrowserProxyApi,
   isExtensionAllowedIncognito,
   isFirefoxProxyApi,
+  sendSafariNativeMessage,
 } from '../shared/browser';
 import { compileAutoSwitchPac } from '../shared/pac';
 import type { AppState, ProxyControlStatus, ProxyProfile } from '../shared/types';
@@ -168,7 +170,21 @@ export async function applyProxyState(state: AppState): Promise<void> {
   const override =
     rawOverride === 'inherit' || rawOverride === 'direct' || overrideProxy ? rawOverride : 'inherit';
 
-  if (isFirefoxProxyApi()) {
+  if (!hasBrowserProxyApi()) {
+    // Safari WebExtensions do not expose browser.proxy / chrome.proxy.
+    // Forward desired routing state to the native Swift SafariWebExtensionHandler
+    // so a future NetworkExtension (NEAppProxyProvider / NETunnelProviderManager) can apply it.
+    await sendSafariNativeMessage({
+      action: 'syncProxyState',
+      active: state.active,
+      proxy:
+        state.active.mode === 'proxy' && state.active.proxyId
+          ? state.proxies.find((p) => p.id === state.active.proxyId) ?? null
+          : null,
+      pacScript: primary.config?.mode === 'pac_script' ? primary.config.pacScript ?? null : null,
+      bypassList: state.settings.bypassList,
+    });
+  } else if (isFirefoxProxyApi()) {
     // Firefox routes all requests dynamically via `browser.proxy.onRequest`.
     // Only URL-based PAC scripts use `browser.proxy.settings` (`autoConfigUrl`).
     const ff = getFirefoxBrowser();
@@ -264,6 +280,9 @@ export async function applyProxyState(state: AppState): Promise<void> {
 }
 
 export async function getProxyControlStatus(): Promise<ProxyControlStatus> {
+  if (!hasBrowserProxyApi()) {
+    return 'native_bridge_required';
+  }
   if (isFirefoxProxyApi()) {
     // Firefox `proxy.onRequest` always works regardless of `proxy.settings` levelOfControl
     return 'controlled_by_this_extension';

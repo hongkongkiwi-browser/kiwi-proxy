@@ -1,6 +1,11 @@
 node_modules/
 dist/
+dist-safari/
 release/
 .crx-key.pem
 *.log
 .DS_Store
+safari/build/
+safari/**/xcuserdata/
+*.xcuserstate
+DerivedData/

@@ -11,6 +11,7 @@
     "test": "vitest run",
     "pack": "node scripts/pack-release.mjs",
     "pack:source": "node scripts/pack-source.mjs",
+    "build:safari": "npm run build && node scripts/build-safari.mjs",
     "store:assets": "node scripts/generate-store-assets.mjs",
     "e2e": "node e2e/e2e-incognito.mjs"
   },

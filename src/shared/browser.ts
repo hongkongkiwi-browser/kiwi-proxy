@@ -75,6 +75,46 @@ export function isFirefoxProxyApi(): boolean {
   return getFirefoxBrowser() !== null;
 }
 
+export function hasBrowserProxyApi(): boolean {
+  if (isFirefoxProxyApi()) return true;
+  return Boolean(typeof chrome !== 'undefined' && chrome?.proxy?.settings);
+}
+
+export function isSafariBrowser(): boolean {
+  if (typeof navigator !== 'undefined' && /Safari/i.test(navigator.userAgent)) {
+    return !/Chrome|Chromium|Edg|Firefox|OPR/i.test(navigator.userAgent);
+  }
+  return !hasBrowserProxyApi();
+}
+
+/**
+ * Sends a structured message to the native Safari WebExtension app handler
+ * (`SafariWebExtensionHandler.swift`) when running inside Safari.
+ * Returns null if native messaging is unavailable or rejected.
+ */
+export async function sendSafariNativeMessage(
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown> | null> {
+  try {
+    const b = (globalThis as {
+      browser?: {
+        runtime?: {
+          sendNativeMessage?: (
+            application: string,
+            message: Record<string, unknown>
+          ) => Promise<Record<string, unknown>>;
+        };
+      };
+    }).browser;
+    if (b?.runtime?.sendNativeMessage) {
+      return await b.runtime.sendNativeMessage('application.id', payload);
+    }
+  } catch {
+    // Native handler is optional in scaffold mode
+  }
+  return null;
+}
+
 /**
  * Chromium default cookie store is '0'; Firefox default cookie store is 'firefox-default'.
  * Incognito / Private Browsing stores ('1', 'firefox-private', etc.) return false.

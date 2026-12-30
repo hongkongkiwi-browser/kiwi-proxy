@@ -457,21 +457,30 @@ export function Popup(): React.ReactElement {
         )}
 
         {(controlStatus === 'controlled_by_other_extensions' ||
-          controlStatus === 'not_controllable') && (
+          controlStatus === 'not_controllable' ||
+          controlStatus === 'native_bridge_required') && (
           <div
             className="status-sub"
-            style={{ marginTop: 6, color: '#fca5a5', display: 'flex', alignItems: 'center', gap: 5 }}
+            style={{
+              marginTop: 6,
+              color: controlStatus === 'native_bridge_required' ? '#93c5fd' : '#fca5a5',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+            }}
           >
             <AlertTriangle size={12} style={{ flexShrink: 0 }} />
             <span>
               {controlStatus === 'controlled_by_other_extensions'
                 ? 'Another extension controls proxy settings — disable conflicting proxy extensions.'
-                : 'Proxy settings are locked by browser policy.'}
+                : controlStatus === 'native_bridge_required'
+                  ? 'Safari mode: browser.proxy is not exposed by Apple. Manage/sync proxies & export PAC here; native NetworkExtension routing requires an Apple Developer entitlement.'
+                  : 'Proxy settings are locked by browser policy.'}
             </span>
           </div>
         )}
 
-        {incognitoAllowed === false && (
+        {incognitoAllowed === false && controlStatus !== 'native_bridge_required' && (
           <div className="status-sub" style={{ marginTop: 6, color: '#fbbf24' }}>
             Incognito access disabled — enable &ldquo;Allow in Incognito&rdquo; in chrome://extensions
           </div>
