@@ -217,6 +217,7 @@ export type RuntimeMessage =
   | { type: 'SAVE_SETTINGS'; settings: Partial<AppSettings> }
   | { type: 'ADD_BYPASS_HOST'; host: string }
   | { type: 'REMOVE_BYPASS_HOST'; host: string }
+  | { type: 'TOGGLE_BYPASS_TAB'; tabId: number; host?: string }
   | { type: 'SAVE_PROVIDER'; provider: ProviderAccount }
   | { type: 'DELETE_PROVIDER'; id: string }
   | { type: 'SYNC_PROVIDER'; id: string }

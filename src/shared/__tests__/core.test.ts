@@ -5,7 +5,7 @@ import {
   buildFirefoxProxyInfo,
   resolveFirefoxProxyRequest,
 } from '../../background/firefoxProxy';
-import { applyProxyState, getProxyControlStatus } from '../../background/proxy';
+import { applyProxyState, getProxyControlStatus, mergeBypassLists } from '../../background/proxy';
 import {
   findMatchingCookieProviders,
   getProviderAdapter,
@@ -17,8 +17,8 @@ import {
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { hasBrowserProxyApi, isDefaultCookieStore, sendSafariNativeMessage } from '../browser';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
-import { compileAutoSwitchPac, evaluateAutoSwitchUrl, proxyToPacString } from '../pac';
-import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
+import { compileAutoSwitchPac, evaluateAutoSwitchUrl, matchesBypassEntry, proxyToPacString } from '../pac';
+import { getWildcardDomain, parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
 import {
   exportRulesToAutoProxy,
   parseBulkAutoSwitchRules,
@@ -1463,5 +1463,79 @@ describe('Pluggable provider registry & standalone defaults', () => {
       (globalThis as Record<string, unknown>).chrome = prevChrome;
       (globalThis as Record<string, unknown>).browser = prevBrowser;
     }
+  });
+});
+
+describe('Wildcard site bypass & per-tab bypass', () => {
+  it('derives wildcard registrable domains cleanly and skips IPs/localhost', () => {
+    expect(getWildcardDomain('www.amazon.com')).toBe('*.amazon.com');
+    expect(getWildcardDomain('amazon.com')).toBe('*.amazon.com');
+    expect(getWildcardDomain('smile.shop.amazon.com')).toBe('*.amazon.com');
+    expect(getWildcardDomain('www.amazon.co.uk')).toBe('*.amazon.co.uk');
+    expect(getWildcardDomain('a.b.example.com.hk')).toBe('*.example.com.hk');
+    expect(getWildcardDomain('127.0.0.1')).toBeNull();
+    expect(getWildcardDomain('[::1]')).toBeNull();
+    expect(getWildcardDomain('localhost')).toBeNull();
+    expect(getWildcardDomain('')).toBeNull();
+    expect(getWildcardDomain(null)).toBeNull();
+  });
+
+  it('matches exact host and wildcard domain bypass entries independently', () => {
+    expect(matchesBypassEntry('www.amazon.com', 'www.amazon.com')).toBe(true);
+    expect(matchesBypassEntry('smile.amazon.com', 'www.amazon.com')).toBe(false);
+    expect(matchesBypassEntry('www.amazon.com', '*.amazon.com')).toBe(true);
+    expect(matchesBypassEntry('smile.amazon.com', '*.amazon.com')).toBe(true);
+    expect(matchesBypassEntry('amazon.com', '*.amazon.com')).toBe(true);
+    expect(matchesBypassEntry('notamazon.com', '*.amazon.com')).toBe(false);
+  });
+
+  it('merges permanent and temporary tab bypass lists without duplicates', () => {
+    expect(
+      mergeBypassLists(
+        ['localhost', 'www.amazon.com', '*.internal'],
+        ['WWW.AMAZON.COM', 'docs.github.com', '  ', 'docs.github.com']
+      )
+    ).toEqual(['localhost', 'www.amazon.com', '*.internal', 'docs.github.com']);
+  });
+
+  it('bypasses only the marked tab in Firefox proxy.onRequest resolver', () => {
+    const proxy: ProxyProfile = {
+      id: 'p1',
+      name: 'US Proxy',
+      protocol: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+      source: 'manual',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const state = {
+      ...DEFAULT_STATE,
+      proxies: [proxy],
+      active: { mode: 'proxy' as const, proxyId: 'p1', autoSwitchFallbackId: 'direct' },
+    };
+    const bypassedTabs = new Set<number>([42]);
+
+    // Bypassed tab goes DIRECT
+    expect(
+      resolveFirefoxProxyRequest(
+        { url: 'https://www.amazon.com/dp/123', tabId: 42, incognito: false },
+        state,
+        bypassedTabs
+      )
+    ).toEqual({ type: 'direct' });
+
+    // Other tab on the exact same URL still uses the proxy
+    expect(
+      resolveFirefoxProxyRequest(
+        { url: 'https://www.amazon.com/dp/123', tabId: 99, incognito: false },
+        state,
+        bypassedTabs
+      )
+    ).toEqual({
+      type: 'http',
+      host: '1.2.3.4',
+      port: 8080,
+    });
   });
 });

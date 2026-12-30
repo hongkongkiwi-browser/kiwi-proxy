@@ -27,6 +27,26 @@ function buildFixedServerConfig(
     };
   }
 
+  // Expand `*.domain.tld` to also include apex `domain.tld` for Chromium fixed_servers
+  const expandedBypass: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of bypassList) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    const key = entry.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      expandedBypass.push(entry);
+    }
+    if (key.startsWith('*.') && !key.slice(2).includes('*')) {
+      const apex = entry.slice(2).replace(/^\.+/, '');
+      if (apex && !seen.has(apex.toLowerCase())) {
+        seen.add(apex.toLowerCase());
+        expandedBypass.push(apex);
+      }
+    }
+  }
+
   return {
     mode: 'fixed_servers',
     rules: {
@@ -35,26 +55,43 @@ function buildFixedServerConfig(
         host: proxy.host,
         port: Number(proxy.port),
       },
-      bypassList: bypassList.filter(Boolean),
+      bypassList: expandedBypass,
     },
   };
 }
 
-function buildPrimaryProxyConfig(state: AppState): {
+export function mergeBypassLists(base: string[], extra: string[] = []): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...base, ...extra]) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(trimmed);
+  }
+  return merged;
+}
+
+function buildPrimaryProxyConfig(
+  state: AppState,
+  effectiveBypassList: string[]
+): {
   config: chrome.proxy.ProxyConfig | null;
   active: boolean;
   badgeText: string;
   badgeColor: string;
   title: string;
 } {
-  const { active, proxies, pacScripts, autoSwitchRules, ruleSubscriptions, settings } = state;
+  const { active, proxies, pacScripts, autoSwitchRules, ruleSubscriptions } = state;
 
   if (active.mode === 'proxy' && active.proxyId) {
     const proxy = proxies.find((p) => p.id === active.proxyId);
     if (proxy) {
       const badge = (proxy.countryCode || proxy.protocol.slice(0, 3)).toUpperCase();
       return {
-        config: buildFixedServerConfig(proxy, settings.bypassList, proxies),
+        config: buildFixedServerConfig(proxy, effectiveBypassList, proxies),
         active: true,
         badgeText: badge,
         badgeColor: proxy.color || '#10b981',
@@ -93,7 +130,7 @@ function buildPrimaryProxyConfig(state: AppState): {
     const pacCode = compileAutoSwitchPac(
       autoSwitchRules,
       proxies,
-      settings.bypassList,
+      effectiveBypassList,
       active.autoSwitchFallbackId || 'direct',
       ruleSubscriptions
     );
@@ -159,8 +196,12 @@ async function updateActionUi(
   }
 }
 
-export async function applyProxyState(state: AppState): Promise<void> {
-  const primary = buildPrimaryProxyConfig(state);
+export async function applyProxyState(
+  state: AppState,
+  extraBypassHosts: string[] = []
+): Promise<void> {
+  const effectiveBypassList = mergeBypassLists(state.settings.bypassList, extraBypassHosts);
+  const primary = buildPrimaryProxyConfig(state, effectiveBypassList);
   const incognitoAllowed = await isExtensionAllowedIncognito();
   const rawOverride = state.settings.incognitoOverride || 'inherit';
   const overrideProxy =
@@ -182,7 +223,7 @@ export async function applyProxyState(state: AppState): Promise<void> {
           ? state.proxies.find((p) => p.id === state.active.proxyId) ?? null
           : null,
       pacScript: primary.config?.mode === 'pac_script' ? primary.config.pacScript ?? null : null,
-      bypassList: state.settings.bypassList,
+      bypassList: effectiveBypassList,
     });
   } else if (isFirefoxProxyApi()) {
     // Firefox routes all requests dynamically via `browser.proxy.onRequest`.
@@ -242,7 +283,7 @@ export async function applyProxyState(state: AppState): Promise<void> {
         });
       } else if (overrideProxy) {
         await chrome.proxy.settings.set({
-          value: buildFixedServerConfig(overrideProxy, state.settings.bypassList, state.proxies),
+          value: buildFixedServerConfig(overrideProxy, effectiveBypassList, state.proxies),
           scope: 'incognito_persistent',
         });
       }

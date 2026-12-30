@@ -61,6 +61,11 @@ function compileBypassCondition(pattern: string): string | null {
       return `/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(host) && isInNet(host, ${escapeJsString(cidr[1])}, ${escapeJsString(mask)})`;
     }
   }
+  if (p.startsWith('*.') && !p.slice(2).includes('*')) {
+    const baseDomain = p.slice(2).replace(/^\.+/, '');
+    if (!baseDomain) return null;
+    return `bareHost === ${escapeJsString(baseDomain)} || dnsDomainIs(host, ${escapeJsString('.' + baseDomain)})`;
+  }
   if (p.includes('*')) {
     return `shExpMatch(host, ${escapeJsString(p)})`;
   }
@@ -358,6 +363,11 @@ export function matchesBypassEntry(host: string, entry: string): boolean {
     return (hostInt & mask) === (netInt & mask);
   }
 
+  if (lower.startsWith('*.') && !lower.slice(2).includes('*')) {
+    const baseDomain = lower.slice(2).replace(/^\.+/, '');
+    if (!baseDomain) return false;
+    return bareHost === baseDomain || bareHost.endsWith(`.${baseDomain}`);
+  }
   if (lower.includes('*')) {
     return wildcardToRegExp(lower).test(bareHost);
   }

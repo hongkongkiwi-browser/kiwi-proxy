@@ -14,6 +14,7 @@ export interface RuntimeResponse {
   state?: AppState;
   controlStatus?: ProxyControlStatus;
   lastProxyError?: ProxyErrorInfo | null;
+  bypassedTabIds?: number[];
   result?: SyncResult;
   results?: SyncResult[];
   ruleSubscriptionResult?: RuleSubscriptionSyncResult;

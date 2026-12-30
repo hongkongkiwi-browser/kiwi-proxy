@@ -75,7 +75,12 @@ function isHostBypassed(host: string, bypassList: string[]): boolean {
 export function resolveFirefoxProxyRequest(
   details: FirefoxProxyRequestDetails,
   state: AppState,
+  bypassedTabIds?: ReadonlySet<number>,
 ): FirefoxProxyInfo | FirefoxProxyInfo[] | undefined {
+  if (typeof details.tabId === 'number' && details.tabId >= 0 && bypassedTabIds?.has(details.tabId)) {
+    return { type: 'direct' };
+  }
+
   let host = '';
   try {
     host = new URL(details.url).hostname.toLowerCase();
@@ -146,15 +151,21 @@ export function resolveFirefoxProxyRequest(
   return { type: 'direct' };
 }
 
-export function registerFirefoxProxyListener(getState: () => Promise<AppState>): void {
+export function registerFirefoxProxyListener(
+  getState: () => Promise<AppState>,
+  getBypassedTabIds?: () => Promise<ReadonlySet<number>> | ReadonlySet<number>,
+): void {
   const ff = getFirefoxBrowser();
   if (!ff?.proxy?.onRequest?.addListener) return;
 
   ff.proxy.onRequest.addListener(
     async (details) => {
       try {
-        const state = await getState();
-        return resolveFirefoxProxyRequest(details, state);
+        const [state, bypassedTabIds] = await Promise.all([
+          getState(),
+          getBypassedTabIds ? Promise.resolve(getBypassedTabIds()) : Promise.resolve(undefined),
+        ]);
+        return resolveFirefoxProxyRequest(details, state, bypassedTabIds);
       } catch (err) {
         console.warn('[KiwiProxy] Firefox proxy.onRequest error:', err);
         return { type: 'direct' };

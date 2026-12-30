@@ -4,7 +4,7 @@ import {
   validateProviderAccount,
 } from '../providers/index';
 import { fetchRuleSubscription } from '../providers/ruleSubscription';
-import { getFirefoxBrowser, isDefaultCookieStore } from '../shared/browser';
+import { getFirefoxBrowser, isDefaultCookieStore, isFirefoxProxyApi } from '../shared/browser';
 import { generateId } from '../shared/defaults';
 import { extractHostname } from '../shared/parsers';
 import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../shared/storage';
@@ -22,6 +22,7 @@ import { registerFirefoxProxyListener } from './firefoxProxy';
 import { applyProxyState, getProxyControlStatus } from './proxy';
 
 const SYNC_ALARM_NAME = 'kiwi-proxy-auto-sync';
+const BYPASSED_TABS_SESSION_KEY = 'kiwi_proxy_bypassed_tabs';
 const MENU_PROXY_DOMAIN = 'kiwi-proxy-domain';
 const MENU_BYPASS_DOMAIN = 'kiwi-bypass-domain';
 const MENU_TOGGLE_PROXY = 'kiwi-toggle-proxy';
@@ -30,6 +31,82 @@ let cachedState: AppState | null = null;
 let statePromise: Promise<AppState> | null = null;
 let stateQueue: Promise<unknown> = Promise.resolve();
 let lastProxyError: ProxyErrorInfo | null = null;
+let bypassedTabs = new Map<number, string>();
+let bypassedTabsLoaded = false;
+let bypassedTabsLoadPromise: Promise<void> | null = null;
+
+async function ensureBypassedTabsLoaded(): Promise<void> {
+  if (bypassedTabsLoaded) return;
+  if (!bypassedTabsLoadPromise) {
+    bypassedTabsLoadPromise = (async () => {
+      try {
+        const session = chrome.storage?.session;
+        if (session) {
+          const raw = await session.get(BYPASSED_TABS_SESSION_KEY);
+          const stored = raw[BYPASSED_TABS_SESSION_KEY] as Record<string, string> | undefined;
+          if (stored && typeof stored === 'object') {
+            for (const [k, v] of Object.entries(stored)) {
+              const id = Number(k);
+              if (Number.isInteger(id) && id >= 0) {
+                bypassedTabs.set(id, typeof v === 'string' ? v : '');
+              }
+            }
+          }
+        }
+        // Prune any tabs that were closed while the service worker was asleep
+        if (bypassedTabs.size > 0 && chrome.tabs?.query) {
+          const openTabs = await chrome.tabs.query({});
+          const openIds = new Set(
+            openTabs.map((t) => t.id).filter((id): id is number => typeof id === 'number')
+          );
+          let pruned = false;
+          for (const tabId of Array.from(bypassedTabs.keys())) {
+            if (!openIds.has(tabId)) {
+              bypassedTabs.delete(tabId);
+              pruned = true;
+            }
+          }
+          if (pruned) {
+            await persistBypassedTabs();
+          }
+        }
+      } catch {
+        // Ignore session storage errors in unsupported environments
+      } finally {
+        bypassedTabsLoaded = true;
+        bypassedTabsLoadPromise = null;
+      }
+    })();
+  }
+  return bypassedTabsLoadPromise;
+}
+
+async function persistBypassedTabs(): Promise<void> {
+  try {
+    const session = chrome.storage?.session;
+    if (!session) return;
+    const obj: Record<string, string> = {};
+    for (const [id, host] of bypassedTabs.entries()) {
+      obj[String(id)] = host;
+    }
+    await session.set({ [BYPASSED_TABS_SESSION_KEY]: obj });
+  } catch {
+    // Ignore session storage errors
+  }
+}
+
+function getTemporaryBypassHosts(): string[] {
+  if (isFirefoxProxyApi()) return [];
+  const hosts: string[] = [];
+  for (const host of bypassedTabs.values()) {
+    if (host) hosts.push(host);
+  }
+  return hosts;
+}
+
+function getBypassedTabIds(): number[] {
+  return Array.from(bypassedTabs.keys());
+}
 
 function withStateLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = stateQueue.then(fn, fn);
@@ -59,8 +136,9 @@ async function commitState(next: AppState, reapplyProxy = false): Promise<AppSta
   cachedState = next;
   await saveState(next);
   if (reapplyProxy) {
+    await ensureBypassedTabsLoaded();
     lastProxyError = null;
-    await applyProxyState(next);
+    await applyProxyState(next, getTemporaryBypassHosts());
   }
   return next;
 }
@@ -275,7 +353,8 @@ async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
       };
     } finally {
       cachedState = prevCached ?? state;
-      await applyProxyState(cachedState);
+      await ensureBypassedTabsLoaded();
+      await applyProxyState(cachedState, getTemporaryBypassHosts());
       lastProxyError = prevProxyError;
     }
   });
@@ -283,7 +362,10 @@ async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
 
 // 1. Register onAuthRequired & Firefox proxy.onRequest SYNCHRONOUSLY at top level
 registerAuthListener(getState);
-registerFirefoxProxyListener(getState);
+registerFirefoxProxyListener(getState, async () => {
+  await ensureBypassedTabsLoaded();
+  return new Set(bypassedTabs.keys());
+});
 
 // 1b. Monitor Chromium & Firefox proxy / PAC errors so users get immediate diagnostics
 if (chrome.proxy?.onProxyError) {
@@ -436,17 +518,53 @@ if (chrome.contextMenus?.onClicked) {
 
 async function initializeExtension(): Promise<void> {
   setupContextMenus();
+  await ensureBypassedTabsLoaded();
   let shouldAutoSync = false;
   await withStateLock(async () => {
     const state = await getState();
     shouldAutoSync = state.settings.autoSyncEnabled;
-    await applyProxyState(state);
+    await applyProxyState(state, getTemporaryBypassHosts());
     await scheduleSyncAlarm(state);
   });
   if (shouldAutoSync) {
     await syncAllProviders(false);
     await syncAllRuleSubscriptions(true);
   }
+}
+
+// 2b. Track bypassed tabs across navigations and tab close
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void withStateLock(async () => {
+      await ensureBypassedTabsLoaded();
+      if (!bypassedTabs.has(tabId)) return;
+      const hadHost = Boolean(bypassedTabs.get(tabId));
+      bypassedTabs.delete(tabId);
+      await persistBypassedTabs();
+      if (hadHost && !isFirefoxProxyApi()) {
+        const state = await getState();
+        await applyProxyState(state, getTemporaryBypassHosts());
+      }
+    });
+  });
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (!changeInfo.url) return;
+    void withStateLock(async () => {
+      await ensureBypassedTabsLoaded();
+      if (!bypassedTabs.has(tabId)) return;
+      const nextHost = extractHostname(changeInfo.url) ?? '';
+      if (bypassedTabs.get(tabId) === nextHost) return;
+      bypassedTabs.set(tabId, nextHost);
+      await persistBypassedTabs();
+      if (!isFirefoxProxyApi()) {
+        const state = await getState();
+        await applyProxyState(state, getTemporaryBypassHosts());
+      }
+    });
+  });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -567,8 +685,18 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
   void (async () => {
     try {
       if (msg.type === 'GET_STATE') {
-        const [state, controlStatus] = await Promise.all([getState(), getProxyControlStatus()]);
-        sendResponse({ ok: true, state, controlStatus, lastProxyError });
+        const [state, controlStatus] = await Promise.all([
+          getState(),
+          getProxyControlStatus(),
+          ensureBypassedTabsLoaded(),
+        ]);
+        sendResponse({
+          ok: true,
+          state,
+          controlStatus,
+          lastProxyError,
+          bypassedTabIds: getBypassedTabIds(),
+        });
         return;
       }
 
@@ -914,6 +1042,26 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
               true
             );
             sendResponse({ ok: true, state: next });
+            return;
+          }
+
+          case 'TOGGLE_BYPASS_TAB': {
+            await ensureBypassedTabsLoaded();
+            if (!Number.isInteger(msg.tabId) || msg.tabId < 0) {
+              sendResponse({ ok: false, state, bypassedTabIds: getBypassedTabIds(), error: 'Invalid tab ID' });
+              return;
+            }
+            if (bypassedTabs.has(msg.tabId)) {
+              bypassedTabs.delete(msg.tabId);
+            } else {
+              bypassedTabs.set(msg.tabId, (msg.host ?? '').trim());
+            }
+            await persistBypassedTabs();
+            if (!isFirefoxProxyApi()) {
+              lastProxyError = null;
+              await applyProxyState(state, getTemporaryBypassHosts());
+            }
+            sendResponse({ ok: true, state, bypassedTabIds: getBypassedTabIds() });
             return;
           }
 
