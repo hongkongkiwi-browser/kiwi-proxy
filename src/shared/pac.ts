@@ -16,10 +16,23 @@ function protocolToPacDirective(protocol: ProxyProtocol): string {
   }
 }
 
-export function proxyToPacString(proxy?: ProxyProfile | null): string {
+export function proxyToPacString(
+  proxy?: ProxyProfile | null,
+  proxyMap?: Map<string, ProxyProfile>,
+): string {
   if (!proxy) return 'DIRECT';
-  const host = proxy.host.includes(':') && !proxy.host.startsWith('[') ? `[${proxy.host}]` : proxy.host;
-  return `${protocolToPacDirective(proxy.protocol)} ${host}:${proxy.port}`;
+  const formatSingle = (p: ProxyProfile): string => {
+    const host = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
+    return `${protocolToPacDirective(p.protocol)} ${host}:${p.port}`;
+  };
+  const primary = formatSingle(proxy);
+  if (proxy.failoverProxyId && proxy.failoverProxyId !== proxy.id && proxyMap) {
+    const failover = proxyMap.get(proxy.failoverProxyId);
+    if (failover) {
+      return `${primary}; ${formatSingle(failover)}`;
+    }
+  }
+  return primary;
 }
 
 function escapeJsString(str: string): string {
@@ -230,7 +243,7 @@ export function compileAutoSwitchPac(
     const action =
       rule.targetId === 'direct'
         ? 'DIRECT'
-        : proxyToPacString(proxyMap.get(rule.targetId));
+        : proxyToPacString(proxyMap.get(rule.targetId), proxyMap);
     lines.push(`  try { if (${cond}) return ${escapeJsString(action)}; } catch (e) {}`);
   }
 
@@ -240,7 +253,7 @@ export function compileAutoSwitchPac(
     const action =
       sub.targetId === 'direct'
         ? 'DIRECT'
-        : proxyToPacString(proxyMap.get(sub.targetId));
+        : proxyToPacString(proxyMap.get(sub.targetId), proxyMap);
 
     const excChecks: string[] = [];
     if (p.excludeDomains.length > 0) {
@@ -279,7 +292,7 @@ export function compileAutoSwitchPac(
   const fallback =
     fallbackId === 'direct'
       ? 'DIRECT'
-      : proxyToPacString(proxyMap.get(fallbackId));
+      : proxyToPacString(proxyMap.get(fallbackId), proxyMap);
   lines.push(`  return ${escapeJsString(fallback)};`);
   lines.push('}');
   return lines.join('\n');
@@ -313,7 +326,7 @@ function ipv4ToInt(ip: string): number | null {
   return num >>> 0;
 }
 
-function matchesBypassEntry(host: string, entry: string): boolean {
+export function matchesBypassEntry(host: string, entry: string): boolean {
   const lower = entry.trim().toLowerCase();
   if (!lower) return false;
   const bareHost = host.replace(/^\[|\]$/g, '').toLowerCase();
@@ -467,7 +480,7 @@ export function evaluateAutoSwitchUrl(
     return {
       targetId: proxy.id,
       targetLabel: `${proxy.name} (${proxy.host}:${proxy.port})`,
-      pacDirective: proxyToPacString(proxy),
+      pacDirective: proxyToPacString(proxy, proxyMap),
     };
   };
 

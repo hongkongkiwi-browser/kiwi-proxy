@@ -1,6 +1,7 @@
 import { PROXY_CHEAP_COOKIE_NAME } from '../providers/proxyCheap';
 import { syncSingleProvider } from '../providers/index';
 import { fetchRuleSubscription } from '../providers/ruleSubscription';
+import { getFirefoxBrowser, isDefaultCookieStore } from '../shared/browser';
 import { generateId } from '../shared/defaults';
 import { extractHostname } from '../shared/parsers';
 import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../shared/storage';
@@ -8,11 +9,13 @@ import type {
   AppState,
   IpCheckResult,
   ProxyErrorInfo,
+  ProxyTestResult,
   RuleSubscriptionSyncResult,
   RuntimeMessage,
   SyncResult,
 } from '../shared/types';
 import { registerAuthListener } from './auth';
+import { registerFirefoxProxyListener } from './firefoxProxy';
 import { applyProxyState, getProxyControlStatus } from './proxy';
 
 const SYNC_ALARM_NAME = 'kiwi-proxy-auto-sync';
@@ -211,10 +214,68 @@ async function checkCurrentIp(): Promise<IpCheckResult> {
   }
 }
 
-// 1. Register onAuthRequired SYNCHRONOUSLY at top level (MV3 requirement + Incognito-safe)
-registerAuthListener(getState);
+async function testSingleProxy(proxyId: string): Promise<ProxyTestResult> {
+  return withStateLock(async () => {
+    const state = await getState();
+    const proxy = state.proxies.find((p) => p.id === proxyId);
+    if (!proxy) {
+      return { proxyId, ok: false, error: 'Proxy not found' };
+    }
 
-// 1b. Monitor Chromium proxy / PAC errors so users get immediate diagnostics
+    const alreadyActive = state.active.mode === 'proxy' && state.active.proxyId === proxyId;
+    if (alreadyActive) {
+      const res = await checkCurrentIp();
+      return {
+        proxyId,
+        ok: res.ok,
+        latencyMs: res.latencyMs,
+        ip: res.ip,
+        countryCode: res.countryCode,
+        error: res.error,
+      };
+    }
+
+    const prevCached = cachedState;
+    const probeState: AppState = {
+      ...state,
+      active: {
+        ...state.active,
+        mode: 'proxy',
+        proxyId,
+        pacId: undefined,
+      },
+    };
+    try {
+      // Update in-memory cache so Firefox `proxy.onRequest` and `onAuthRequired` see the probe proxy
+      cachedState = probeState;
+      await applyProxyState(probeState);
+      const res = await checkCurrentIp();
+      return {
+        proxyId,
+        ok: res.ok,
+        latencyMs: res.latencyMs,
+        ip: res.ip,
+        countryCode: res.countryCode,
+        error: res.error,
+      };
+    } catch (err) {
+      return {
+        proxyId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      cachedState = prevCached ?? state;
+      await applyProxyState(cachedState);
+    }
+  });
+}
+
+// 1. Register onAuthRequired & Firefox proxy.onRequest SYNCHRONOUSLY at top level
+registerAuthListener(getState);
+registerFirefoxProxyListener(getState);
+
+// 1b. Monitor Chromium & Firefox proxy / PAC errors so users get immediate diagnostics
 if (chrome.proxy?.onProxyError) {
   chrome.proxy.onProxyError.addListener((details) => {
     lastProxyError = {
@@ -224,6 +285,18 @@ if (chrome.proxy?.onProxyError) {
       timestamp: new Date().toISOString(),
     };
     console.warn('[KiwiProxy] Proxy error:', details);
+  });
+}
+const ffBrowser = getFirefoxBrowser();
+if (ffBrowser?.proxy?.onError?.addListener) {
+  ffBrowser.proxy.onError.addListener((err) => {
+    const errObj = err as { message?: string; name?: string } | undefined;
+    lastProxyError = {
+      error: errObj?.message || errObj?.name || 'Firefox proxy error',
+      fatal: false,
+      timestamp: new Date().toISOString(),
+    };
+    console.warn('[KiwiProxy] Firefox proxy error:', err);
   });
 }
 
@@ -383,8 +456,8 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   const { cookie, removed, cause } = changeInfo;
   // Ignore the transient removal event that precedes an overwrite
   if (removed && cause === 'overwrite') return;
-  // Ignore Incognito cookie stores so private browsing does not clobber normal Proxy-Cheap auth
-  if (cookie.storeId && cookie.storeId !== '0') return;
+  // Ignore Incognito/Private/Container cookie stores so private browsing does not clobber normal Proxy-Cheap auth
+  if (!isDefaultCookieStore(cookie.storeId)) return;
   if (
     cookie.name === PROXY_CHEAP_COOKIE_NAME &&
     cookie.domain.includes('proxy-cheap.com')
@@ -500,6 +573,12 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
         return;
       }
 
+      if (msg.type === 'TEST_PROXY') {
+        const proxyTestResult = await testSingleProxy(msg.id);
+        sendResponse({ ok: proxyTestResult.ok, proxyTestResult, error: proxyTestResult.error });
+        return;
+      }
+
       if (msg.type === 'SYNC_ALL_PROVIDERS') {
         const results = await syncAllProviders();
         const latest = await getState();
@@ -580,14 +659,28 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
               sendResponse({ ok: false, state, error: 'Invalid proxy host or port' });
               return;
             }
-            const sanitizedProxy = { ...msg.proxy, host: cleanHost, port: portNum };
+            const failoverProxyId =
+              msg.proxy.failoverProxyId &&
+              msg.proxy.failoverProxyId !== msg.proxy.id &&
+              state.proxies.some((p) => p.id === msg.proxy.failoverProxyId)
+                ? msg.proxy.failoverProxyId
+                : undefined;
+            const sanitizedProxy = {
+              ...msg.proxy,
+              host: cleanHost,
+              port: portNum,
+              failoverProxyId,
+            };
             const exists = state.proxies.some((p) => p.id === sanitizedProxy.id);
             const proxies = exists
               ? state.proxies.map((p) => (p.id === sanitizedProxy.id ? sanitizedProxy : p))
               : [...state.proxies, sanitizedProxy];
             const shouldReapply =
               state.active.mode === 'auto-switch' ||
-              (state.active.mode === 'proxy' && state.active.proxyId === sanitizedProxy.id) ||
+              (state.active.mode === 'proxy' &&
+                (state.active.proxyId === sanitizedProxy.id ||
+                  proxies.find((p) => p.id === state.active.proxyId)?.failoverProxyId ===
+                    sanitizedProxy.id)) ||
               state.settings.incognitoOverride === sanitizedProxy.id;
             const next = await commitState({ ...state, proxies }, shouldReapply);
             sendResponse({ ok: true, state: next });
@@ -595,7 +688,11 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'DELETE_PROXY': {
-            const proxies = state.proxies.filter((p) => p.id !== msg.id);
+            const proxies = state.proxies
+              .filter((p) => p.id !== msg.id)
+              .map((p) =>
+                p.failoverProxyId === msg.id ? { ...p, failoverProxyId: undefined } : p
+              );
             const wasActive = state.active.mode === 'proxy' && state.active.proxyId === msg.id;
             const wasFallback = state.active.autoSwitchFallbackId === msg.id;
             const wasIncOverride = state.settings.incognitoOverride === msg.id;
@@ -804,7 +901,13 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const removedIds = new Set(
               state.proxies.filter((p) => p.providerId === msg.id).map((p) => p.id)
             );
-            const proxies = state.proxies.filter((p) => p.providerId !== msg.id);
+            const proxies = state.proxies
+              .filter((p) => p.providerId !== msg.id)
+              .map((p) =>
+                p.failoverProxyId && removedIds.has(p.failoverProxyId)
+                  ? { ...p, failoverProxyId: undefined }
+                  : p
+              );
             const wasActive =
               state.active.mode === 'proxy' &&
               Boolean(state.active.proxyId && removedIds.has(state.active.proxyId));

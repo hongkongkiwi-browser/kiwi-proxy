@@ -3,6 +3,7 @@ import type {
   IpCheckResult,
   ProxyControlStatus,
   ProxyErrorInfo,
+  ProxyTestResult,
   RuleSubscriptionSyncResult,
   RuntimeMessage,
   SyncResult,
@@ -18,6 +19,7 @@ export interface RuntimeResponse {
   ruleSubscriptionResult?: RuleSubscriptionSyncResult;
   ruleSubscriptionResults?: RuleSubscriptionSyncResult[];
   ipResult?: IpCheckResult;
+  proxyTestResult?: ProxyTestResult;
   json?: string;
   importedCount?: number;
   skippedDuplicates?: number;

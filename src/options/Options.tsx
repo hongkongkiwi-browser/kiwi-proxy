@@ -22,6 +22,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import { isExtensionAllowedIncognito, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
   DEFAULT_BYPASS_LIST,
@@ -45,6 +46,7 @@ import type {
   ProxyControlStatus,
   ProxyProfile,
   ProxyProtocol,
+  ProxyTestResult,
   RuleMatchType,
   RuleSubscription,
   RuleSubscriptionFormat,
@@ -65,6 +67,8 @@ export function Options(): React.ReactElement {
   const [curlInput, setCurlInput] = useState('');
   const [bulkInput, setBulkInput] = useState('');
   const [proxySearch, setProxySearch] = useState('');
+  const [testingProxyId, setTestingProxyId] = useState<string | null>(null);
+  const [proxyTestResults, setProxyTestResults] = useState<Record<string, ProxyTestResult>>({});
 
   // Provider form state (for adding new subscription URL provider)
   const [newSubName, setNewSubName] = useState('');
@@ -130,11 +134,9 @@ export function Options(): React.ReactElement {
       }
       if (r.controlStatus) setControlStatus(r.controlStatus);
     });
-    if (chrome.extension?.isAllowedIncognitoAccess) {
-      chrome.extension.isAllowedIncognitoAccess((allowed) => {
-        setIncognitoAllowed(Boolean(allowed));
-      });
-    }
+    void isExtensionAllowedIncognito().then((allowed) => {
+      setIncognitoAllowed(allowed);
+    });
     const handleStorageChange = (
       changes: { [key: string]: chrome.storage.StorageChange },
       areaName: string
@@ -285,6 +287,7 @@ export function Options(): React.ReactElement {
       providerId: editingProxy.providerId,
       externalId: editingProxy.externalId,
       favorite: editingProxy.favorite,
+      failoverProxyId: editingProxy.failoverProxyId || undefined,
       createdAt: editingProxy.createdAt || now,
       updatedAt: now,
     };
@@ -295,6 +298,24 @@ export function Options(): React.ReactElement {
       notify(`Saved proxy ${profile.name}`);
     } else if (r.error) {
       notify(r.error);
+    }
+  };
+
+  const testProxyHealth = async (id: string) => {
+    setTestingProxyId(id);
+    const r = await sendRuntimeMessage({ type: 'TEST_PROXY', id });
+    setTestingProxyId(null);
+    if (r.proxyTestResult) {
+      setProxyTestResults((prev) => ({ ...prev, [id]: r.proxyTestResult! }));
+      if (r.proxyTestResult.ok) {
+        notify(
+          `Proxy OK: ${r.proxyTestResult.ip ?? 'reachable'} (${r.proxyTestResult.latencyMs ?? 0}ms)`
+        );
+      } else {
+        notify(`Proxy test failed: ${r.proxyTestResult.error || 'unreachable'}`);
+      }
+    } else {
+      notify(r.error || 'Proxy test failed');
     }
   };
 
@@ -725,7 +746,8 @@ export function Options(): React.ReactElement {
                     </div>
                   </div>
                 </div>
-                {(editingProxy.protocol === 'socks5' || editingProxy.protocol === 'socks4') &&
+                {!supportsSocksAuth() &&
+                  (editingProxy.protocol === 'socks5' || editingProxy.protocol === 'socks4') &&
                   Boolean(editingProxy.username?.trim()) && (
                     <div
                       style={{
@@ -736,11 +758,33 @@ export function Options(): React.ReactElement {
                       }}
                     >
                       Note: Chromium does not support username/password authentication for SOCKS
-                      proxies via <code>webRequest.onAuthRequired</code>. Use HTTP/HTTPS or
-                      IP-whitelisted SOCKS5 instead.
+                      proxies via <code>webRequest.onAuthRequired</code>. Use HTTP/HTTPS,
+                      IP-whitelisted SOCKS5, or Firefox instead.
                     </div>
                   )}
                 <div className="grid-2">
+                  <div className="field">
+                    <label>Failover Backup Proxy (optional)</label>
+                    <select
+                      className="select"
+                      value={editingProxy.failoverProxyId ?? ''}
+                      onChange={(e) =>
+                        setEditingProxy({
+                          ...editingProxy,
+                          failoverProxyId: e.target.value || undefined,
+                        })
+                      }
+                    >
+                      <option value="">None (no automatic failover)</option>
+                      {state.proxies
+                        .filter((p) => p.id !== editingProxy.id)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.protocol}://{p.host}:{p.port})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <div className="field">
                     <label>Note (optional)</label>
                     <input
@@ -750,23 +794,23 @@ export function Options(): React.ReactElement {
                       onChange={(e) => setEditingProxy({ ...editingProxy, note: e.target.value })}
                     />
                   </div>
-                  <div className="field">
-                    <label>Badge Color</label>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4 }}>
-                      {PROFILE_COLORS.map((c) => {
-                        const selected = (editingProxy.color || PROFILE_COLORS[0]) === c;
-                        return (
-                          <button
-                            key={c}
-                            type="button"
-                            className={`color-swatch ${selected ? 'selected' : ''}`}
-                            style={{ backgroundColor: c }}
-                            title={c}
-                            onClick={() => setEditingProxy({ ...editingProxy, color: c })}
-                          />
-                        );
-                      })}
-                    </div>
+                </div>
+                <div className="field">
+                  <label>Badge Color</label>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4 }}>
+                    {PROFILE_COLORS.map((c) => {
+                      const selected = (editingProxy.color || PROFILE_COLORS[0]) === c;
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          className={`color-swatch ${selected ? 'selected' : ''}`}
+                          style={{ backgroundColor: c }}
+                          title={c}
+                          onClick={() => setEditingProxy({ ...editingProxy, color: c })}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
                 <button className="btn btn-primary" onClick={() => void saveProxy()}>
@@ -815,8 +859,13 @@ export function Options(): React.ReactElement {
                       const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
                       const expiry = formatExpiryBadge(p.expiresAt);
                       const hasSocksAuth =
+                        !supportsSocksAuth() &&
                         (p.protocol === 'socks5' || p.protocol === 'socks4') &&
                         Boolean(p.username);
+                      const testRes = proxyTestResults[p.id];
+                      const failoverTarget = p.failoverProxyId
+                        ? state.proxies.find((f) => f.id === p.failoverProxyId)
+                        : null;
                       return (
                         <tr key={p.id}>
                           <td>
@@ -841,6 +890,30 @@ export function Options(): React.ReactElement {
                                 style={{ marginLeft: 6 }}
                               >
                                 {expiry.label}
+                              </span>
+                            )}
+                            {failoverTarget && (
+                              <span
+                                className="pill pill-blue"
+                                style={{ marginLeft: 6 }}
+                                title={`Automatic failover to ${failoverTarget.name}`}
+                              >
+                                Failover: {failoverTarget.name}
+                              </span>
+                            )}
+                            {testRes && (
+                              <span
+                                className={`pill ${testRes.ok ? 'pill-green' : 'pill-red'}`}
+                                style={{ marginLeft: 6 }}
+                                title={
+                                  testRes.ok
+                                    ? `${testRes.ip ?? ''} (${testRes.latencyMs ?? 0}ms)`
+                                    : testRes.error
+                                }
+                              >
+                                {testRes.ok
+                                  ? `${testRes.latencyMs ?? 0}ms${testRes.countryCode ? ` · ${testRes.countryCode}` : ''}`
+                                  : 'Failed'}
                               </span>
                             )}
                           </td>
@@ -875,6 +948,14 @@ export function Options(): React.ReactElement {
                                 onClick={() => void connectProxy(p.id)}
                               >
                                 {isAct ? 'Disconnect' : 'Connect'}
+                              </button>
+                              <button
+                                className="btn btn-sm"
+                                title="Test proxy latency and egress IP"
+                                disabled={testingProxyId === p.id}
+                                onClick={() => void testProxyHealth(p.id)}
+                              >
+                                {testingProxyId === p.id ? 'Testing…' : 'Test'}
                               </button>
                               <button
                                 className="btn btn-sm"

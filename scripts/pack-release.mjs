@@ -5,15 +5,51 @@ import { execFileSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dirname, '..');
 const distDir = path.join(root, 'dist');
+const firefoxDistDir = path.join(root, 'dist-firefox');
 const releaseDir = path.join(root, 'release');
 const keyPath = process.env.CRX_KEY_PATH || path.join(root, '.crx-key.pem');
 
 fs.mkdirSync(releaseDir, { recursive: true });
 
-// 1. Create kiwi-proxy.zip from dist/
+// 1. Create kiwi-proxy.zip from dist/ (Chrome, Ungoogled Chromium, Brave, Edge, Opera, Vivaldi, Arc)
 const zipPath = path.join(releaseDir, 'kiwi-proxy.zip');
 if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
 execFileSync('zip', ['-r', '-q', zipPath, '.'], { cwd: distDir });
+
+// 1b. Create Firefox / Gecko MV3 package (Firefox, LibreWolf, Zen, Floorp, Waterfox, Firefox Android)
+fs.rmSync(firefoxDistDir, { recursive: true, force: true });
+fs.cpSync(distDir, firefoxDistDir, { recursive: true });
+const ffManifestPath = path.join(firefoxDistDir, 'manifest.json');
+const ffManifest = JSON.parse(fs.readFileSync(ffManifestPath, 'utf8'));
+delete ffManifest.minimum_chrome_version;
+ffManifest.background = {
+  scripts: [ffManifest.background?.service_worker || 'background.js'],
+  type: 'module',
+};
+if (Array.isArray(ffManifest.permissions)) {
+  ffManifest.permissions = Array.from(
+    new Set(
+      ffManifest.permissions.map((p) =>
+        p === 'webRequestAuthProvider' ? 'webRequestBlocking' : p
+      )
+    )
+  );
+}
+ffManifest.browser_specific_settings = {
+  gecko: {
+    id: 'kiwi-proxy@hongkongkiwi.org',
+    strict_min_version: '115.0',
+  },
+  gecko_android: {
+    strict_min_version: '120.0',
+  },
+};
+fs.writeFileSync(ffManifestPath, JSON.stringify(ffManifest, null, 2) + '\n');
+
+const xpiPath = path.join(releaseDir, 'kiwi-proxy-firefox.xpi');
+if (fs.existsSync(xpiPath)) fs.unlinkSync(xpiPath);
+execFileSync('zip', ['-r', '-q', xpiPath, '.'], { cwd: firefoxDistDir });
+fs.rmSync(firefoxDistDir, { recursive: true, force: true });
 
 // 2. Load or generate RSA-2048 private key for CRX3 signing
 let privateKeyPem;
@@ -106,4 +142,6 @@ headerLenBuf.writeUInt32LE(header.length, 0);
 const crxPath = path.join(releaseDir, 'kiwi-proxy.crx');
 fs.writeFileSync(crxPath, Buffer.concat([magic, versionBuf, headerLenBuf, header, zipBytes]));
 
-console.log(`Packaged:\n  ZIP: ${zipPath} (${zipBytes.length} bytes)\n  CRX3: ${crxPath} (ID: ${extId})`);
+console.log(
+  `Packaged:\n  Chromium ZIP:  ${zipPath} (${zipBytes.length} bytes)\n  Chromium CRX3: ${crxPath} (ID: ${extId})\n  Firefox XPI:   ${xpiPath} (${fs.statSync(xpiPath).size} bytes)`
+);

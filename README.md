@@ -1,16 +1,26 @@
 # KiwiProxy
 
-Open-source, privacy-first, **Incognito-proof** Manifest V3 proxy manager for **Ungoogled Chromium**, Chrome, Brave, Edge, and Chromium browsers.
+Open-source, privacy-first, **Incognito-proof** Manifest V3 proxy manager for **all major Chromium and Firefox/Gecko browsers**.
 
 Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in closed-source proxy extensions, with **zero telemetry** and first-class **Proxy-Cheap auto-login & auto-sync**.
+
+## Supported Browsers
+
+| Browser Family | Browsers | Package | Notes |
+|---|---|---|---|
+| **Chromium** | Chrome, Ungoogled Chromium, Brave, Edge, Opera, Vivaldi, Arc, Dia, Thorium, Helium | `kiwi-proxy.crx` / `kiwi-proxy.zip` | Signed CRX3 (fixed ID) + unpacked/store ZIP. Enable **Allow in Incognito** under `chrome://extensions`. |
+| **Firefox / Gecko** | Firefox (115+), LibreWolf, Zen, Floorp, Waterfox, Mullvad, Firefox Android (120+) | `kiwi-proxy-firefox.xpi` | Native `browser.proxy.onRequest` routing, native SOCKS5 username/password auth + remote DNS (`proxyDNS`), and Private Window overrides. |
+| **Safari** | Safari (macOS/iOS) | *Not supported* | Apple's Safari WebExtensions do not expose `browser.proxy` / `chrome.proxy` APIs (proxy settings on macOS/iOS require a native Network Extension). |
 
 ## Features
 
 - **Proxy-Cheap Auto-Login & Auto-Sync**: Log in on `app.proxy-cheap.com` and KiwiProxy automatically populates and refreshes all your active proxies (including credentials, country flags, and proxy types) on startup, cookie login/logout, and scheduled intervals.
 - **Pluggable Providers**: Add URL subscriptions / API proxy lists (Webshare, IPRoyal, Smartproxy/Decodo, or custom JSON/text endpoints) with automatic periodic sync.
-- **Incognito-Safe Authentication**: Top-level synchronous MV3 `webRequest.onAuthRequired` (`asyncBlocking`) with loop protection and guaranteed `try/finally` callback resolution — never hangs Incognito tabs.
-- **Normal vs Incognito Scopes**: Share your proxy with Incognito, restrict to Normal windows only, or configure a dedicated Incognito override (e.g., always DIRECT or a separate proxy).
-- **Auto-Switch Rules**: Route domains, wildcards, exact hosts, or regex patterns to different proxies or DIRECT, compiled into a fast local PAC script.
+- **Incognito & Private Window Safe**: Top-level synchronous MV3 `webRequest.onAuthRequired` with loop protection and guaranteed `try/finally` callback resolution — never hangs Incognito/Private tabs.
+- **Normal vs Incognito/Private Scopes**: Share your proxy with Incognito/Private windows, restrict to Normal windows only, or configure a dedicated Incognito override (e.g., always DIRECT or a separate proxy).
+- **Auto-Switch Rules & Subscriptions**: Route domains, wildcards, exact hosts, regex patterns, and remote AutoProxy / GFWList / SwitchyOmega / domain lists to different proxies or DIRECT.
+- **Automatic Proxy Failover**: Configure an optional backup failover proxy per profile (compiled into PAC failover chains on Chromium and `proxy.onRequest` arrays on Firefox).
+- **Per-Proxy Health Check**: Test individual proxy latency and egress IP directly from the Options proxy table without losing your active configuration.
 - **Custom Proxies & Importers**: HTTP, HTTPS, SOCKS5, SOCKS4, QUIC + **Import from cURL** + **Bulk Import** (`host:port:user:pass`, URLs, JSON).
 - **PAC Scripts**: Inline JavaScript or remote PAC URLs.
 - **Bypass List & 1-Click Site Bypass**: Smart local/LAN/Apple/Tailscale defaults + 1-click bypass for the current tab in the popup.
@@ -18,11 +28,22 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 - **Live IP Check & Backup/Restore**: Check egress IP/country/latency from the popup; export/import KiwiProxy or Proxy-Cheap backup JSON files.
 - **Zero Telemetry**: No Google Analytics, no Sentry, no external tracking.
 
-## Install via Extainium (Ungoogled Chromium)
+## Installation
 
+### Ungoogled Chromium (via Extainium)
 1. Open **Extainium** in Ungoogled Chromium.
 2. Click **Add** → enter `hongkongkiwi-browser/kiwi-proxy`.
 3. Install the latest `kiwi-proxy.crx` release and enable **Allow in Incognito** under `chrome://extensions`.
+
+### Chrome / Brave / Edge / Opera / Vivaldi / Arc
+1. Download `kiwi-proxy.zip` from [GitHub Releases](https://github.com/hongkongkiwi-browser/kiwi-proxy/releases) and unzip it.
+2. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`), enable **Developer mode**, and click **Load unpacked**.
+3. Enable **Allow in Incognito** in the extension's details page.
+
+### Firefox / LibreWolf / Zen / Floorp / Waterfox
+1. Download `kiwi-proxy-firefox.xpi` from [GitHub Releases](https://github.com/hongkongkiwi-browser/kiwi-proxy/releases).
+2. Open `about:addons` → gear icon → **Install Add-on From File…** (or `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** for unsigned builds).
+3. Enable **Run in Private Windows** in the add-on's settings.
 
 ## Development
 

@@ -16,6 +16,7 @@ import {
   Star,
 } from 'lucide-react';
 import { PROXY_CHEAP_APP_URL } from '../providers/proxyCheap';
+import { isExtensionAllowedIncognito, supportsSocksAuth } from '../shared/browser';
 import {
   countryCodeToFlag,
   formatExpiryBadge,
@@ -63,11 +64,9 @@ export function Popup(): React.ReactElement {
       setCurrentUrl(url);
       setCurrentHost(extractHostname(url ?? undefined));
     });
-    if (chrome.extension?.isAllowedIncognitoAccess) {
-      chrome.extension.isAllowedIncognitoAccess((allowed) => {
-        setIncognitoAllowed(Boolean(allowed));
-      });
-    }
+    void isExtensionAllowedIncognito().then((allowed) => {
+      setIncognitoAllowed(allowed);
+    });
     const handleStorageChange = (
       changes: { [key: string]: chrome.storage.StorageChange },
       areaName: string
@@ -672,7 +671,9 @@ export function Popup(): React.ReactElement {
             const isAct = state.active.mode === 'proxy' && state.active.proxyId === p.id;
             const expiry = formatExpiryBadge(p.expiresAt);
             const hasSocksAuth =
-              (p.protocol === 'socks5' || p.protocol === 'socks4') && Boolean(p.username);
+              !supportsSocksAuth() &&
+              (p.protocol === 'socks5' || p.protocol === 'socks4') &&
+              Boolean(p.username);
             return (
               <div
                 key={p.id}

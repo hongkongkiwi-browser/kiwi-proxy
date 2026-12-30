@@ -1,10 +1,30 @@
+import {
+  getFirefoxBrowser,
+  isExtensionAllowedIncognito,
+  isFirefoxProxyApi,
+} from '../shared/browser';
 import { compileAutoSwitchPac } from '../shared/pac';
 import type { AppState, ProxyControlStatus, ProxyProfile } from '../shared/types';
 
 function buildFixedServerConfig(
   proxy: ProxyProfile,
-  bypassList: string[]
+  bypassList: string[],
+  allProxies: ProxyProfile[] = []
 ): chrome.proxy.ProxyConfig {
+  // If a failover proxy is configured, emit a lightweight PAC script so Chromium
+  // natively fails over (`PROXY primary; PROXY failover`) when the primary is unreachable.
+  if (
+    proxy.failoverProxyId &&
+    proxy.failoverProxyId !== proxy.id &&
+    allProxies.some((p) => p.id === proxy.failoverProxyId)
+  ) {
+    const pacCode = compileAutoSwitchPac([], allProxies, bypassList, proxy.id, []);
+    return {
+      mode: 'pac_script',
+      pacScript: { data: pacCode, mandatory: false },
+    };
+  }
+
   return {
     mode: 'fixed_servers',
     rules: {
@@ -32,7 +52,7 @@ function buildPrimaryProxyConfig(state: AppState): {
     if (proxy) {
       const badge = (proxy.countryCode || proxy.protocol.slice(0, 3)).toUpperCase();
       return {
-        config: buildFixedServerConfig(proxy, settings.bypassList),
+        config: buildFixedServerConfig(proxy, settings.bypassList, proxies),
         active: true,
         badgeText: badge,
         badgeColor: proxy.color || '#10b981',
@@ -86,20 +106,14 @@ function buildPrimaryProxyConfig(state: AppState): {
   };
 }
 
-async function isIncognitoAllowed(): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      chrome.extension.isAllowedIncognitoAccess((allowed) => resolve(Boolean(allowed)));
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
 async function applyWebRtcPolicy(protect: boolean): Promise<void> {
   try {
-    if (!chrome.privacy?.network?.webRTCIPHandlingPolicy) return;
-    await chrome.privacy.network.webRTCIPHandlingPolicy.set({
+    const ff = getFirefoxBrowser();
+    const policy =
+      ff?.privacy?.network?.webRTCIPHandlingPolicy ??
+      chrome.privacy?.network?.webRTCIPHandlingPolicy;
+    if (!policy) return;
+    await policy.set({
       value: protect ? 'disable_non_proxied_udp' : 'default',
     });
   } catch (err) {
@@ -136,7 +150,7 @@ async function updateActionUi(
 
 export async function applyProxyState(state: AppState): Promise<void> {
   const primary = buildPrimaryProxyConfig(state);
-  const incognitoAllowed = await isIncognitoAllowed();
+  const incognitoAllowed = await isExtensionAllowedIncognito();
   const rawOverride = state.settings.incognitoOverride || 'inherit';
   const overrideProxy =
     rawOverride !== 'inherit' && rawOverride !== 'direct'
@@ -145,47 +159,71 @@ export async function applyProxyState(state: AppState): Promise<void> {
   const override =
     rawOverride === 'inherit' || rawOverride === 'direct' || overrideProxy ? rawOverride : 'inherit';
 
-  const clearScope = async (scope: chrome.types.ChromeSettingScope): Promise<void> => {
+  if (isFirefoxProxyApi()) {
+    // Firefox routes all requests dynamically via `browser.proxy.onRequest`.
+    // Only URL-based PAC scripts use `browser.proxy.settings` (`autoConfigUrl`).
+    const ff = getFirefoxBrowser();
+    const activePac =
+      state.active.mode === 'pac' && state.active.pacId
+        ? state.pacScripts.find((p) => p.id === state.active.pacId)
+        : undefined;
     try {
-      await chrome.proxy.settings.clear({ scope });
-    } catch {
-      // ignore unsupported/unavailable scope errors
+      if (activePac && activePac.mode === 'url' && activePac.url?.trim()) {
+        await ff?.proxy?.settings?.set({
+          value: {
+            proxyType: 'autoConfig',
+            autoConfigUrl: activePac.url.trim(),
+          },
+        });
+      } else {
+        await ff?.proxy?.settings?.clear({});
+      }
+    } catch (err) {
+      console.warn('[KiwiProxy] Firefox proxy.settings update skipped:', err);
     }
-  };
-
-  // Set active target scope before clearing unused scopes so switching proxies or scopes
-  // never creates a transient unproxied window.
-  if (primary.config) {
-    const useRegularOnly =
-      state.settings.proxyScope === 'regular_only' ||
-      (incognitoAllowed && override !== 'inherit');
-    const targetScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular_only' : 'regular';
-    const unusedScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular' : 'regular_only';
-    await chrome.proxy.settings.set({
-      value: primary.config,
-      scope: targetScope,
-    });
-    await clearScope(unusedScope);
   } else {
-    await clearScope('regular');
-    await clearScope('regular_only');
-  }
+    const clearScope = async (scope: chrome.types.ChromeSettingScope): Promise<void> => {
+      try {
+        await chrome.proxy.settings.clear({ scope });
+      } catch {
+        // ignore unsupported/unavailable scope errors
+      }
+    };
 
-  // Apply explicit Incognito override if configured and extension has Incognito access
-  if (incognitoAllowed && override !== 'inherit') {
-    if (override === 'direct') {
+    // Set active target scope before clearing unused scopes so switching proxies or scopes
+    // never creates a transient unproxied window.
+    if (primary.config) {
+      const useRegularOnly =
+        state.settings.proxyScope === 'regular_only' ||
+        (incognitoAllowed && override !== 'inherit');
+      const targetScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular_only' : 'regular';
+      const unusedScope: chrome.types.ChromeSettingScope = useRegularOnly ? 'regular' : 'regular_only';
       await chrome.proxy.settings.set({
-        value: { mode: 'direct' },
-        scope: 'incognito_persistent',
+        value: primary.config,
+        scope: targetScope,
       });
-    } else if (overrideProxy) {
-      await chrome.proxy.settings.set({
-        value: buildFixedServerConfig(overrideProxy, state.settings.bypassList),
-        scope: 'incognito_persistent',
-      });
+      await clearScope(unusedScope);
+    } else {
+      await clearScope('regular');
+      await clearScope('regular_only');
     }
-  } else if (incognitoAllowed) {
-    await clearScope('incognito_persistent');
+
+    // Apply explicit Incognito override if configured and extension has Incognito access
+    if (incognitoAllowed && override !== 'inherit') {
+      if (override === 'direct') {
+        await chrome.proxy.settings.set({
+          value: { mode: 'direct' },
+          scope: 'incognito_persistent',
+        });
+      } else if (overrideProxy) {
+        await chrome.proxy.settings.set({
+          value: buildFixedServerConfig(overrideProxy, state.settings.bypassList, state.proxies),
+          scope: 'incognito_persistent',
+        });
+      }
+    } else if (incognitoAllowed) {
+      await clearScope('incognito_persistent');
+    }
   }
 
   const hasActiveProxy = primary.active || (incognitoAllowed && Boolean(overrideProxy));
@@ -217,6 +255,10 @@ export async function applyProxyState(state: AppState): Promise<void> {
 }
 
 export async function getProxyControlStatus(): Promise<ProxyControlStatus> {
+  if (isFirefoxProxyApi()) {
+    // Firefox `proxy.onRequest` always works regardless of `proxy.settings` levelOfControl
+    return 'controlled_by_this_extension';
+  }
   try {
     const details = await chrome.proxy.settings.get({ incognito: false });
     const level = details?.levelOfControl;

@@ -97,6 +97,10 @@ function sanitizeImportedProxy(raw: unknown, now: string): ProxyProfile | null {
     color: typeof obj.color === 'string' ? obj.color : undefined,
     note: typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined,
     favorite: Boolean(obj.favorite),
+    failoverProxyId:
+      typeof obj.failoverProxyId === 'string' && obj.failoverProxyId.trim()
+        ? obj.failoverProxyId.trim()
+        : undefined,
     source,
     providerId: typeof obj.providerId === 'string' ? obj.providerId : undefined,
     externalId: typeof obj.externalId === 'string' ? obj.externalId : undefined,
@@ -205,6 +209,11 @@ export function parseBackupJson(jsonText: string, current: AppState): AppState {
           })
       : current.autoSwitchRules;
     const proxyIds = new Set(nextProxies.map((p) => p.id));
+    for (const p of nextProxies) {
+      if (p.failoverProxyId && (p.failoverProxyId === p.id || !proxyIds.has(p.failoverProxyId))) {
+        p.failoverProxyId = undefined;
+      }
+    }
     const pacIds = new Set(nextPacScripts.map((p) => p.id));
 
     const nextActive = { ...current.active };

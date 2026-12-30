@@ -185,10 +185,19 @@ export async function syncSingleProvider(
     nextLastActive = { ...nextLastActive, autoSwitchFallbackId: 'direct' };
   }
 
+  const cleanedProxies =
+    merged.removedIds.size > 0
+      ? merged.proxies.map((p) =>
+          p.failoverProxyId && merged.removedIds.has(p.failoverProxyId)
+            ? { ...p, failoverProxyId: undefined }
+            : p
+        )
+      : merged.proxies;
+
   return {
     nextState: {
       ...state,
-      proxies: merged.proxies,
+      proxies: cleanedProxies,
       providers: updatedProviders,
       active: nextActive,
       lastActive: nextLastActive,

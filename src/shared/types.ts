@@ -18,6 +18,7 @@ export interface ProxyProfile {
   color?: string;
   note?: string;
   favorite?: boolean;
+  failoverProxyId?: string;
   whitelistedIps?: string[];
   expiresAt?: string;
   createdAt: string;
@@ -166,6 +167,17 @@ export interface SyncResult {
   error?: string;
 }
 
+export interface ProxyTestResult {
+  proxyId: string;
+  ok: boolean;
+  latencyMs?: number;
+  status?: number;
+  mode?: 'egress' | 'endpoint';
+  ip?: string;
+  countryCode?: string;
+  error?: string;
+}
+
 export interface ProxyErrorInfo {
   error: string;
   details?: string;
@@ -209,5 +221,6 @@ export type RuntimeMessage =
   | { type: 'SYNC_PROVIDER'; id: string }
   | { type: 'SYNC_ALL_PROVIDERS' }
   | { type: 'CHECK_IP' }
+  | { type: 'TEST_PROXY'; id: string }
   | { type: 'EXPORT_BACKUP' }
   | { type: 'IMPORT_BACKUP'; json: string };

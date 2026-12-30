@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthChallenge } from '../../background/auth';
+import {
+  buildFirefoxProxyChain,
+  buildFirefoxProxyInfo,
+  resolveFirefoxProxyRequest,
+} from '../../background/firefoxProxy';
 import { applyProxyState } from '../../background/proxy';
 import { mergeProviderProxies, syncSingleProvider } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
+import { isDefaultCookieStore } from '../browser';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
-import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
+import { compileAutoSwitchPac, evaluateAutoSwitchUrl, proxyToPacString } from '../pac';
 import { parseBulkProxies, parseCurlCommand, parseProxyLine } from '../parsers';
 import {
   exportRulesToAutoProxy,
@@ -987,5 +993,87 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it('supports cross-browser cookie store detection for Chromium and Firefox', () => {
+    expect(isDefaultCookieStore(undefined)).toBe(true);
+    expect(isDefaultCookieStore('0')).toBe(true);
+    expect(isDefaultCookieStore('firefox-default')).toBe(true);
+    expect(isDefaultCookieStore('1')).toBe(false);
+    expect(isDefaultCookieStore('firefox-private')).toBe(false);
+    expect(isDefaultCookieStore('firefox-container-1')).toBe(false);
+  });
+
+  it('resolves Firefox proxy.onRequest with SOCKS5 auth, proxyDNS, failover chains, Auto-Switch, and Private overrides', () => {
+    const backup: ProxyProfile = {
+      id: 'p-backup',
+      name: 'Backup HTTP',
+      protocol: 'http',
+      host: '10.0.0.2',
+      port: 8080,
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const primary: ProxyProfile = {
+      id: 'p-primary',
+      name: 'Primary SOCKS5',
+      protocol: 'socks5',
+      host: '10.0.0.1',
+      port: 1080,
+      username: 'alice',
+      password: 'secret',
+      failoverProxyId: 'p-backup',
+      source: 'manual',
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    // Single SOCKS5 proxy info includes native credentials + proxyDNS
+    expect(buildFirefoxProxyInfo(primary)).toEqual({
+      type: 'socks',
+      host: '10.0.0.1',
+      port: 1080,
+      username: 'alice',
+      password: 'secret',
+      proxyDNS: true,
+    });
+
+    // Failover chain returns [primary, backup]
+    const chain = buildFirefoxProxyChain(primary, [primary, backup]);
+    expect(Array.isArray(chain)).toBe(true);
+    expect(chain).toHaveLength(2);
+
+    // PAC directive also chains primary + failover backup
+    const proxyMap = new Map<string, ProxyProfile>([
+      [primary.id, primary],
+      [backup.id, backup],
+    ]);
+    expect(proxyToPacString(primary, proxyMap)).toBe('SOCKS5 10.0.0.1:1080; PROXY 10.0.0.2:8080');
+
+    // Firefox request resolution respects bypass list, Auto-Switch, and Private Window override
+    const state = {
+      ...DEFAULT_STATE,
+      proxies: [primary, backup],
+      active: {
+        mode: 'proxy' as const,
+        proxyId: 'p-primary',
+        autoSwitchFallbackId: 'direct',
+      },
+      settings: {
+        ...DEFAULT_STATE.settings,
+        incognitoOverride: 'direct',
+      },
+    };
+
+    expect(
+      resolveFirefoxProxyRequest({ url: 'https://example.com/', incognito: false }, state)
+    ).toEqual(chain);
+    expect(
+      resolveFirefoxProxyRequest({ url: 'http://localhost:3000/', incognito: false }, state)
+    ).toEqual({ type: 'direct' });
+    expect(
+      resolveFirefoxProxyRequest({ url: 'https://example.com/', incognito: true }, state)
+    ).toEqual({ type: 'direct' });
   });
 });

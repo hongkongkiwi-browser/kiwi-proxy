@@ -1,3 +1,4 @@
+import { getFirefoxBrowser, isFirefoxProxyApi } from '../shared/browser';
 import type { AppState, ProxyProfile } from '../shared/types';
 
 export interface AuthChallengeInfo {
@@ -93,63 +94,88 @@ export function registerAuthListener(getState: () => Promise<AppState>): void {
     }
   };
 
-  chrome.webRequest.onAuthRequired.addListener(
-    (details, callback) => {
-      if (!callback) return;
-
-      // Fast path: non-proxy HTTP auth doesn't need storage lookup
-      if (!details.isProxy) {
-        callback({});
-        return;
-      }
-
-      void (async () => {
-        let response: AuthCallbackResponse = {};
+  const handleChallengeAsync = async (details: {
+    requestId: string;
+    isProxy: boolean;
+    tabId?: number;
+    challenger?: { host: string; port: number };
+  }): Promise<AuthCallbackResponse> => {
+    try {
+      const state = await getState();
+      let preferredProxyId = state.active.proxyId;
+      const override = state.settings.incognitoOverride;
+      if (
+        override &&
+        override !== 'inherit' &&
+        override !== 'direct' &&
+        typeof details.tabId === 'number' &&
+        details.tabId >= 0
+      ) {
         try {
-          const state = await getState();
-          let preferredProxyId = state.active.proxyId;
-          const override = state.settings.incognitoOverride;
-          if (
-            override &&
-            override !== 'inherit' &&
-            override !== 'direct' &&
-            typeof details.tabId === 'number' &&
-            details.tabId >= 0
-          ) {
+          const tab = await chrome.tabs.get(details.tabId);
+          if (tab?.incognito) {
+            preferredProxyId = override;
+          }
+        } catch {
+          // Tab may have closed or be non-tab request; fall back to primary activeProxyId
+        }
+      }
+      if (!details.challenger) return {};
+      return resolveAuthChallenge(
+        {
+          requestId: details.requestId,
+          isProxy: details.isProxy,
+          challenger: details.challenger,
+        },
+        state.proxies,
+        preferredProxyId,
+        pendingAttempts
+      );
+    } catch (err) {
+      console.error('[KiwiProxy] onAuthRequired error:', err);
+      return {};
+    }
+  };
+
+  // Firefox uses Promise-returning ['blocking'] webRequest.onAuthRequired
+  const ff = getFirefoxBrowser();
+  if (isFirefoxProxyApi() && ff?.webRequest?.onAuthRequired?.addListener) {
+    ff.webRequest.onAuthRequired.addListener(
+      (details) => {
+        if (!details.isProxy) return {};
+        return handleChallengeAsync(details);
+      },
+      { urls: ['<all_urls>'] },
+      ['blocking']
+    );
+  } else {
+    chrome.webRequest.onAuthRequired.addListener(
+      (details, callback) => {
+        if (!callback) return;
+
+        // Fast path: non-proxy HTTP auth doesn't need storage lookup
+        if (!details.isProxy) {
+          callback({});
+          return;
+        }
+
+        void (async () => {
+          let response: AuthCallbackResponse = {};
+          try {
+            response = await handleChallengeAsync(details);
+          } finally {
             try {
-              const tab = await chrome.tabs.get(details.tabId);
-              if (tab?.incognito) {
-                preferredProxyId = override;
-              }
-            } catch {
-              // Tab may have closed or be non-tab request; fall back to primary activeProxyId
+              callback(response);
+            } catch (cbErr) {
+              console.error('[KiwiProxy] onAuthRequired callback error:', cbErr);
             }
           }
-          response = resolveAuthChallenge(
-            {
-              requestId: details.requestId,
-              isProxy: details.isProxy,
-              challenger: details.challenger,
-            },
-            state.proxies,
-            preferredProxyId,
-            pendingAttempts
-          );
-        } catch (err) {
-          console.error('[KiwiProxy] onAuthRequired error:', err);
-          response = {};
-        } finally {
-          try {
-            callback(response);
-          } catch (cbErr) {
-            console.error('[KiwiProxy] onAuthRequired callback error:', cbErr);
-          }
-        }
-      })();
-    },
-    { urls: ['<all_urls>'] },
-    ['asyncBlocking']
-  );
+        })();
+      },
+      { urls: ['<all_urls>'] },
+      ['asyncBlocking']
+    );
+  }
 
   chrome.webRequest.onCompleted.addListener(clearRequest, { urls: ['<all_urls>'] });
   chrome.webRequest.onErrorOccurred.addListener(clearRequest, { urls: ['<all_urls>'] });
