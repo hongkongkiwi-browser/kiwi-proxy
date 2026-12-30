@@ -178,6 +178,11 @@ export async function syncSingleProvider(
     merged.removedIds.has(nextLastActive.proxyId)
   ) {
     nextLastActive = undefined;
+  } else if (
+    nextLastActive?.autoSwitchFallbackId &&
+    merged.removedIds.has(nextLastActive.autoSwitchFallbackId)
+  ) {
+    nextLastActive = { ...nextLastActive, autoSwitchFallbackId: 'direct' };
   }
 
   return {

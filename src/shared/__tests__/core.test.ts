@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthChallenge } from '../../background/auth';
 import { applyProxyState } from '../../background/proxy';
-import { mergeProviderProxies } from '../../providers/index';
+import { mergeProviderProxies, syncSingleProvider } from '../../providers/index';
 import { mapProxyCheapItem } from '../../providers/proxyCheap';
 import { DEFAULT_STATE, formatExpiryBadge, formatProxyCurl, formatProxyUrl } from '../defaults';
 import { compileAutoSwitchPac, evaluateAutoSwitchUrl } from '../pac';
@@ -944,5 +944,48 @@ describe('Auth empty-password, Backup sanitization, Rule evaluator & Formatting'
     expect(reimported.some((r) => r.matchType === 'domain' && r.pattern === 'openai.com' && r.targetId === 'p-1')).toBe(true);
     expect(reimported.some((r) => r.matchType === 'domain' && r.pattern === 'local.openai.com' && r.targetId === 'direct')).toBe(true);
     expect(reimported.some((r) => r.matchType === 'regex' && r.targetId === 'p-1')).toBe(true);
+  });
+
+  it('sanitizes lastActive.autoSwitchFallbackId when a synced provider removes the fallback proxy', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('http://9.9.9.9:8080', { status: 200 })
+    );
+    try {
+      const state = {
+        ...DEFAULT_STATE,
+        providers: [
+          {
+            id: 'sub-1',
+            type: 'subscription' as const,
+            name: 'Sub 1',
+            subscriptionUrl: 'https://example.com/proxies.txt',
+            enabled: true,
+            autoSyncMinutes: 30,
+          },
+        ],
+        proxies: [
+          {
+            id: 'old-proxy',
+            name: 'Old Proxy',
+            protocol: 'http' as const,
+            host: '1.1.1.1',
+            port: 8080,
+            source: 'subscription' as const,
+            providerId: 'sub-1',
+            createdAt: '',
+            updatedAt: '',
+          },
+        ],
+        active: { mode: 'direct' as const, autoSwitchFallbackId: 'direct' },
+        lastActive: { mode: 'auto-switch' as const, autoSwitchFallbackId: 'old-proxy' },
+      };
+
+      const { nextState, result } = await syncSingleProvider(state, 'sub-1');
+      expect(result.ok).toBe(true);
+      expect(result.removed).toBe(1);
+      expect(nextState.lastActive?.autoSwitchFallbackId).toBe('direct');
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

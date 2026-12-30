@@ -72,14 +72,18 @@ export function Options(): React.ReactElement {
   const [newSubToken, setNewSubToken] = useState('');
   const [newSubMinutes, setNewSubMinutes] = useState(30);
 
-  // Auto-Switch new rule state
+  // Auto-Switch new / edit rule state
   const [rulePattern, setRulePattern] = useState('');
   const [ruleType, setRuleType] = useState<RuleMatchType>('domain');
   const [ruleTarget, setRuleTarget] = useState('direct');
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editRuleType, setEditRuleType] = useState<RuleMatchType>('domain');
+  const [editRulePattern, setEditRulePattern] = useState('');
   const [ruleTestUrl, setRuleTestUrl] = useState('');
   const [showPacPreview, setShowPacPreview] = useState(false);
 
   // Rule Subscription (AutoProxy / GFWList / Domain Lists) form state
+  const [editingRuleSubId, setEditingRuleSubId] = useState<string | null>(null);
   const [ruleSubName, setRuleSubName] = useState('');
   const [ruleSubUrl, setRuleSubUrl] = useState('');
   const [ruleSubFormat, setRuleSubFormat] = useState<RuleSubscriptionFormat>('auto');
@@ -1359,10 +1363,33 @@ export function Options(): React.ReactElement {
                             />
                           </td>
                           <td>
-                            <span className="pill">{rule.matchType}</span>
+                            {editingRuleId === rule.id ? (
+                              <select
+                                className="select"
+                                style={{ padding: '4px 8px', fontSize: 12 }}
+                                value={editRuleType}
+                                onChange={(e) => setEditRuleType(e.target.value as RuleMatchType)}
+                              >
+                                <option value="domain">domain</option>
+                                <option value="wildcard">wildcard</option>
+                                <option value="exact">exact</option>
+                                <option value="regex">regex</option>
+                              </select>
+                            ) : (
+                              <span className="pill">{rule.matchType}</span>
+                            )}
                           </td>
                           <td>
-                            <code>{rule.pattern}</code>
+                            {editingRuleId === rule.id ? (
+                              <input
+                                className="input"
+                                style={{ padding: '4px 8px', fontSize: 12 }}
+                                value={editRulePattern}
+                                onChange={(e) => setEditRulePattern(e.target.value)}
+                              />
+                            ) : (
+                              <code>{rule.pattern}</code>
+                            )}
                           </td>
                           <td>
                             <select
@@ -1395,32 +1422,86 @@ export function Options(): React.ReactElement {
                           </td>
                           <td>
                             <div className="row-actions">
-                              <button
-                                className="btn btn-sm"
-                                disabled={idx === 0}
-                                title="Move rule up"
-                                onClick={() => moveRule(idx, -1)}
-                              >
-                                <ArrowUp size={12} />
-                              </button>
-                              <button
-                                className="btn btn-sm"
-                                disabled={idx === state.autoSwitchRules.length - 1}
-                                title="Move rule down"
-                                onClick={() => moveRule(idx, 1)}
-                              >
-                                <ArrowDown size={12} />
-                              </button>
-                              <button
-                                className="btn btn-sm btn-danger"
-                                onClick={() =>
-                                  void updateRules(
-                                    state.autoSwitchRules.filter((r) => r.id !== rule.id)
-                                  )
-                                }
-                              >
-                                <Trash2 size={12} />
-                              </button>
+                              {editingRuleId === rule.id ? (
+                                <>
+                                  <button
+                                    className="btn btn-sm btn-primary"
+                                    onClick={() => {
+                                      const pat = editRulePattern.trim();
+                                      if (!pat) {
+                                        notify('Pattern cannot be empty');
+                                        return;
+                                      }
+                                      if (editRuleType === 'regex') {
+                                        try {
+                                          new RegExp(pat, 'i');
+                                        } catch {
+                                          notify('Invalid regular expression pattern');
+                                          return;
+                                        }
+                                      }
+                                      void updateRules(
+                                        state.autoSwitchRules.map((r) =>
+                                          r.id === rule.id
+                                            ? { ...r, matchType: editRuleType, pattern: pat }
+                                            : r
+                                        )
+                                      );
+                                      setEditingRuleId(null);
+                                      notify('Rule updated');
+                                    }}
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    className="btn btn-sm"
+                                    onClick={() => setEditingRuleId(null)}
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    className="btn btn-sm"
+                                    title="Edit rule pattern or match type"
+                                    onClick={() => {
+                                      setEditingRuleId(rule.id);
+                                      setEditRuleType(rule.matchType);
+                                      setEditRulePattern(rule.pattern);
+                                    }}
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    className="btn btn-sm"
+                                    disabled={idx === 0}
+                                    title="Move rule up"
+                                    onClick={() => moveRule(idx, -1)}
+                                  >
+                                    <ArrowUp size={12} />
+                                  </button>
+                                  <button
+                                    className="btn btn-sm"
+                                    disabled={idx === state.autoSwitchRules.length - 1}
+                                    title="Move rule down"
+                                    onClick={() => moveRule(idx, 1)}
+                                  >
+                                    <ArrowDown size={12} />
+                                  </button>
+                                  <button
+                                    className="btn btn-sm btn-danger"
+                                    onClick={() => {
+                                      if (editingRuleId === rule.id) setEditingRuleId(null);
+                                      void updateRules(
+                                        state.autoSwitchRules.filter((r) => r.id !== rule.id)
+                                      );
+                                    }}
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1599,62 +1680,91 @@ export function Options(): React.ReactElement {
                   />
                 </div>
               </div>
-              <button
-                className="btn btn-primary"
-                onClick={async () => {
-                  const name = ruleSubName.trim();
-                  const url = ruleSubUrl.trim();
-                  if (!name || !url) {
-                    notify('List Name and Subscription URL are required');
-                    return;
-                  }
-                  try {
-                    const parsed = new URL(url);
-                    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-                      notify('Subscription URL must start with http:// or https://');
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const name = ruleSubName.trim();
+                    const url = ruleSubUrl.trim();
+                    if (!name || !url) {
+                      notify('List Name and Subscription URL are required');
                       return;
                     }
-                  } catch {
-                    notify('Invalid Subscription URL');
-                    return;
-                  }
-                  const sub: RuleSubscription = {
-                    id: generateId('rsub'),
-                    name,
-                    url,
-                    format: ruleSubFormat,
-                    targetId: ruleSubTarget,
-                    enabled: true,
-                    autoSyncMinutes: Math.max(15, Number(ruleSubMinutes) || 360),
-                    token: ruleSubToken.trim() || undefined,
-                    ruleCount: 0,
-                  };
-                  const saved = await sendRuntimeMessage({
-                    type: 'SAVE_RULE_SUBSCRIPTION',
-                    subscription: sub,
-                  });
-                  if (saved.state) {
-                    setState(saved.state);
-                    setRuleSubName('');
-                    setRuleSubUrl('');
-                    setRuleSubToken('');
-                  }
-                  setSyncingRuleSubId(sub.id);
-                  const synced = await sendRuntimeMessage({
-                    type: 'SYNC_RULE_SUBSCRIPTION',
-                    id: sub.id,
-                  });
-                  setSyncingRuleSubId(null);
-                  if (synced.state) setState(synced.state);
-                  if (synced.ok) {
-                    notify(`Synced ${name} (${synced.ruleSubscriptionResult?.ruleCount ?? 0} rules)`);
-                  } else {
-                    notify(synced.error || 'Saved list, but initial sync failed');
-                  }
-                }}
-              >
-                <Plus size={14} /> Add &amp; Sync Rule List
-              </button>
+                    try {
+                      const parsed = new URL(url);
+                      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                        notify('Subscription URL must start with http:// or https://');
+                        return;
+                      }
+                    } catch {
+                      notify('Invalid Subscription URL');
+                      return;
+                    }
+                    const existing = editingRuleSubId
+                      ? state.ruleSubscriptions.find((s) => s.id === editingRuleSubId)
+                      : undefined;
+                    const sub: RuleSubscription = {
+                      ...(existing ?? {}),
+                      id: existing?.id ?? generateId('rsub'),
+                      name,
+                      url,
+                      format: ruleSubFormat,
+                      targetId: ruleSubTarget,
+                      enabled: existing?.enabled ?? true,
+                      autoSyncMinutes: Math.max(15, Number(ruleSubMinutes) || 360),
+                      token: ruleSubToken.trim() || undefined,
+                      ruleCount: existing?.ruleCount ?? 0,
+                    };
+                    const saved = await sendRuntimeMessage({
+                      type: 'SAVE_RULE_SUBSCRIPTION',
+                      subscription: sub,
+                    });
+                    if (!saved.ok) {
+                      notify(saved.error || 'Failed to save rule list');
+                      return;
+                    }
+                    if (saved.state) {
+                      setState(saved.state);
+                      setEditingRuleSubId(null);
+                      setRuleSubName('');
+                      setRuleSubUrl('');
+                      setRuleSubToken('');
+                      setRuleSubFormat('auto');
+                      setRuleSubMinutes(360);
+                    }
+                    setSyncingRuleSubId(sub.id);
+                    const synced = await sendRuntimeMessage({
+                      type: 'SYNC_RULE_SUBSCRIPTION',
+                      id: sub.id,
+                    });
+                    setSyncingRuleSubId(null);
+                    if (synced.state) setState(synced.state);
+                    if (synced.ok) {
+                      notify(`Synced ${name} (${synced.ruleSubscriptionResult?.ruleCount ?? 0} rules)`);
+                    } else {
+                      notify(synced.error || 'Saved list, but sync failed');
+                    }
+                  }}
+                >
+                  <Plus size={14} /> {editingRuleSubId ? 'Update & Sync Rule List' : 'Add & Sync Rule List'}
+                </button>
+                {editingRuleSubId && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setEditingRuleSubId(null);
+                      setRuleSubName('');
+                      setRuleSubUrl('');
+                      setRuleSubToken('');
+                      setRuleSubFormat('auto');
+                      setRuleSubTarget('direct');
+                      setRuleSubMinutes(360);
+                    }}
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
 
               {state.ruleSubscriptions.length > 0 && (
                 <table className="table" style={{ marginTop: 14 }}>
@@ -1748,6 +1858,21 @@ export function Options(): React.ReactElement {
                           </td>
                           <td>
                             <div className="row-actions">
+                              <button
+                                className="btn btn-sm"
+                                title="Edit rule list"
+                                onClick={() => {
+                                  setEditingRuleSubId(sub.id);
+                                  setRuleSubName(sub.name);
+                                  setRuleSubUrl(sub.url);
+                                  setRuleSubFormat(sub.format);
+                                  setRuleSubTarget(sub.targetId);
+                                  setRuleSubMinutes(sub.autoSyncMinutes);
+                                  setRuleSubToken(sub.token ?? '');
+                                }}
+                              >
+                                Edit
+                              </button>
                               <button
                                 className="btn btn-sm"
                                 disabled={syncingRuleSubId === sub.id}

@@ -306,14 +306,16 @@ if (chrome.contextMenus?.onClicked) {
           state.proxies[0]?.id;
         if (!targetProxyId) return;
 
-        const exists = state.autoSwitchRules.some(
+        const matchingRule = state.autoSwitchRules.find(
           (r) =>
             r.matchType === 'domain' &&
             r.pattern.toLowerCase() === host.toLowerCase() &&
             r.targetId === targetProxyId
         );
-        const nextRules = exists
-          ? state.autoSwitchRules
+        const nextRules = matchingRule
+          ? state.autoSwitchRules.map((r) =>
+              r.id === matchingRule.id ? { ...r, enabled: true } : r
+            )
           : [
               {
                 id: generateId('rule'),
@@ -376,11 +378,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-// 4. Auto-detect Proxy-Cheap login/logout via cookie changes
+// 4. Auto-detect Proxy-Cheap login/logout via cookie changes (default cookie store only)
 chrome.cookies.onChanged.addListener((changeInfo) => {
   const { cookie, removed, cause } = changeInfo;
   // Ignore the transient removal event that precedes an overwrite
   if (removed && cause === 'overwrite') return;
+  // Ignore Incognito cookie stores so private browsing does not clobber normal Proxy-Cheap auth
+  if (cookie.storeId && cookie.storeId !== '0') return;
   if (
     cookie.name === PROXY_CHEAP_COOKIE_NAME &&
     cookie.domain.includes('proxy-cheap.com')
@@ -564,9 +568,15 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_PROXY': {
-            const cleanHost = msg.proxy.host?.trim();
+            const cleanHost = msg.proxy.host?.trim().replace(/^\[|\]$/g, '');
             const portNum = Number(msg.proxy.port);
-            if (!cleanHost || !Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+            if (
+              !cleanHost ||
+              /\s/.test(cleanHost) ||
+              !Number.isInteger(portNum) ||
+              portNum <= 0 ||
+              portNum > 65535
+            ) {
               sendResponse({ ok: false, state, error: 'Invalid proxy host or port' });
               return;
             }
@@ -597,10 +607,12 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const settings = wasIncOverride
               ? { ...state.settings, incognitoOverride: 'inherit' }
               : state.settings;
-            const lastActive =
-              state.lastActive?.mode === 'proxy' && state.lastActive.proxyId === msg.id
-                ? undefined
-                : state.lastActive;
+            let lastActive = state.lastActive;
+            if (lastActive?.mode === 'proxy' && lastActive.proxyId === msg.id) {
+              lastActive = undefined;
+            } else if (lastActive?.autoSwitchFallbackId === msg.id) {
+              lastActive = { ...lastActive, autoSwitchFallbackId: 'direct' };
+            }
             const next = await commitState(
               { ...state, proxies, active, lastActive, settings },
               wasActive || wasIncOverride || state.active.mode === 'auto-switch'
@@ -756,10 +768,31 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_PROVIDER': {
-            const exists = state.providers.some((p) => p.id === msg.provider.id);
+            if (msg.provider.type === 'subscription') {
+              const rawUrl = msg.provider.subscriptionUrl?.trim() ?? '';
+              try {
+                const parsed = new URL(rawUrl);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                  sendResponse({
+                    ok: false,
+                    state,
+                    error: 'Subscription URL must start with http:// or https://',
+                  });
+                  return;
+                }
+              } catch {
+                sendResponse({ ok: false, state, error: 'Invalid subscription URL' });
+                return;
+              }
+            }
+            const sanitizedProvider = {
+              ...msg.provider,
+              autoSyncMinutes: Math.max(5, Math.floor(Number(msg.provider.autoSyncMinutes)) || 15),
+            };
+            const exists = state.providers.some((p) => p.id === sanitizedProvider.id);
             const providers = exists
-              ? state.providers.map((p) => (p.id === msg.provider.id ? msg.provider : p))
-              : [...state.providers, msg.provider];
+              ? state.providers.map((p) => (p.id === sanitizedProvider.id ? sanitizedProvider : p))
+              : [...state.providers, sanitizedProvider];
             const next = await commitState({ ...state, providers }, false);
             await scheduleSyncAlarm(next);
             sendResponse({ ok: true, state: next });
@@ -787,15 +820,25 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const settings = wasIncOverride
               ? { ...state.settings, incognitoOverride: 'inherit' }
               : state.settings;
-            const lastActive =
-              state.lastActive?.mode === 'proxy' &&
-              state.lastActive.proxyId &&
-              removedIds.has(state.lastActive.proxyId)
-                ? undefined
-                : state.lastActive;
+            let lastActive = state.lastActive;
+            if (
+              lastActive?.mode === 'proxy' &&
+              lastActive.proxyId &&
+              removedIds.has(lastActive.proxyId)
+            ) {
+              lastActive = undefined;
+            } else if (
+              lastActive?.autoSwitchFallbackId &&
+              removedIds.has(lastActive.autoSwitchFallbackId)
+            ) {
+              lastActive = { ...lastActive, autoSwitchFallbackId: 'direct' };
+            }
             const next = await commitState(
               { ...state, providers, proxies, active, lastActive, settings },
-              true
+              wasActive ||
+                wasFallback ||
+                wasIncOverride ||
+                state.active.mode === 'auto-switch'
             );
             await scheduleSyncAlarm(next);
             sendResponse({ ok: true, state: next });
@@ -810,12 +853,34 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'SAVE_RULE_SUBSCRIPTION': {
-            const exists = state.ruleSubscriptions.some((s) => s.id === msg.subscription.id);
+            const rawUrl = msg.subscription.url?.trim() ?? '';
+            try {
+              const parsed = new URL(rawUrl);
+              if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                sendResponse({
+                  ok: false,
+                  state,
+                  error: 'Rule subscription URL must start with http:// or https://',
+                });
+                return;
+              }
+            } catch {
+              sendResponse({ ok: false, state, error: 'Invalid rule subscription URL' });
+              return;
+            }
+            const sanitizedSub = {
+              ...msg.subscription,
+              name: msg.subscription.name.trim() || rawUrl,
+              url: rawUrl,
+              autoSyncMinutes: Math.max(
+                15,
+                Math.floor(Number(msg.subscription.autoSyncMinutes)) || 360
+              ),
+            };
+            const exists = state.ruleSubscriptions.some((s) => s.id === sanitizedSub.id);
             const ruleSubscriptions = exists
-              ? state.ruleSubscriptions.map((s) =>
-                  s.id === msg.subscription.id ? msg.subscription : s
-                )
-              : [...state.ruleSubscriptions, msg.subscription];
+              ? state.ruleSubscriptions.map((s) => (s.id === sanitizedSub.id ? sanitizedSub : s))
+              : [...state.ruleSubscriptions, sanitizedSub];
             const next = await commitState(
               { ...state, ruleSubscriptions },
               state.active.mode === 'auto-switch'
@@ -853,6 +918,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
             const next = await commitState(merged, true);
             await scheduleSyncAlarm(next);
             sendResponse({ ok: true, state: next });
+            // Hydrate any newly restored enabled rule subscriptions that lack cached parsed rules
+            if (next.ruleSubscriptions.some((s) => s.enabled && !s.parsed)) {
+              void syncAllRuleSubscriptions(true);
+            }
             return;
           }
         }

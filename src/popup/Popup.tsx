@@ -287,15 +287,28 @@ export function Popup(): React.ReactElement {
   };
 
   const addQuickRuleForHost = async () => {
-    if (!currentHost || !quickRuleTargetProxy) return;
-    const alreadyExists = state?.autoSwitchRules.some(
+    if (!currentHost || !quickRuleTargetProxy || !state) return;
+    const existingRule = state.autoSwitchRules.find(
       (rule) =>
         rule.matchType === 'domain' &&
         rule.pattern.toLowerCase() === currentHost.toLowerCase() &&
         rule.targetId === quickRuleTargetProxy.id
     );
-    if (alreadyExists) {
-      showNotice(`Rule already exists for ${currentHost}`);
+    if (existingRule) {
+      if (existingRule.enabled) {
+        showNotice(`Rule already exists for ${currentHost}`);
+        return;
+      }
+      const r = await sendRuntimeMessage({
+        type: 'SAVE_RULES',
+        rules: state.autoSwitchRules.map((rule) =>
+          rule.id === existingRule.id ? { ...rule, enabled: true } : rule
+        ),
+      });
+      if (r.state) {
+        setState(r.state);
+        showNotice(`Re-enabled rule for ${currentHost}`);
+      }
       return;
     }
     const r = await sendRuntimeMessage({

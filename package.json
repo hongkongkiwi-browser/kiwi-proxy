@@ -1,6 +1,6 @@
 {
   "name": "kiwi-proxy",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Open-source, Incognito-proof MV3 proxy manager for Chromium with Proxy-Cheap auto-sync, pluggable providers, Auto-Switch rules, PAC scripts, and WebRTC protection.",
   "license": "MIT",
   "type": "module",
