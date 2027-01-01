@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Copy,
   ExternalLink,
   Globe,
@@ -64,13 +65,14 @@ export function Popup(): React.ReactElement {
     });
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const activeTab = tabs[0];
-      const url = activeTab?.url ?? null;
+      const url = activeTab?.url || activeTab?.pendingUrl || null;
+      // In spanning mode the extension context can be regular even for a private tab.
+      if (activeTab?.incognito ?? chrome.extension?.inIncognitoContext) {
+        void isExtensionAllowedIncognito().then(setIncognitoAllowed);
+      }
       setCurrentTabId(typeof activeTab?.id === 'number' ? activeTab.id : null);
       setCurrentUrl(url);
       setCurrentHost(extractHostname(url ?? undefined));
-    });
-    void isExtensionAllowedIncognito().then((allowed) => {
-      setIncognitoAllowed(allowed);
     });
     const handleStorageChange = (
       changes: { [key: string]: chrome.storage.StorageChange },
@@ -185,14 +187,19 @@ export function Popup(): React.ReactElement {
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2600);
   };
 
+  const updateConnection = (next: AppState) => {
+    setState(next);
+    setIpInfo(null);
+    setProxyError(null);
+  };
+
   const setDirect = async () => {
     const r = await sendRuntimeMessage({
       type: 'SET_ACTIVE',
       active: { ...state?.active, mode: 'direct', proxyId: undefined, pacId: undefined },
     });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
     }
   };
 
@@ -202,8 +209,7 @@ export function Popup(): React.ReactElement {
       active: { ...state?.active, mode: 'proxy', proxyId: proxy.id, pacId: undefined },
     });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
     }
   };
 
@@ -219,8 +225,7 @@ export function Popup(): React.ReactElement {
       },
     });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
     }
   };
 
@@ -230,8 +235,7 @@ export function Popup(): React.ReactElement {
       active: { ...state?.active, mode: 'pac', pacId, proxyId: undefined },
     });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
     }
   };
 
@@ -278,9 +282,11 @@ export function Popup(): React.ReactElement {
         ? { type: 'REMOVE_BYPASS_HOST', host: pattern }
         : { type: 'ADD_BYPASS_HOST', host: pattern }
     );
-    if (r.state) {
-      setState(r.state);
-      showNotice(currentlyBypassed ? `Removed ${pattern} from bypass` : `Bypassed ${pattern}`);
+    if (r.ok && r.state) {
+      updateConnection(r.state);
+      showNotice(currentlyBypassed ? `Removed ${pattern} from bypass` : `Added ${pattern} to bypass list`);
+    } else {
+      showNotice(r.error || 'Could not update the bypass list');
     }
   };
 
@@ -296,6 +302,7 @@ export function Popup(): React.ReactElement {
       setBypassedTabIds(r.bypassedTabIds);
     }
     if (r.ok) {
+      if (!isFirefoxProxyApi()) setProxyError(null);
       if (wasBypassed) {
         showNotice('Removed tab bypass');
       } else if (isFirefoxProxyApi()) {
@@ -313,8 +320,7 @@ export function Popup(): React.ReactElement {
   const quickReconnect = async () => {
     const r = await sendRuntimeMessage({ type: 'TOGGLE_LAST_ACTIVE' });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
     }
   };
 
@@ -326,8 +332,7 @@ export function Popup(): React.ReactElement {
       candidateIds: pool.map((p) => p.id),
     });
     if (r.state) {
-      setState(r.state);
-      setIpInfo(null);
+      updateConnection(r.state);
       const next = r.state.proxies.find((p) => p.id === r.state?.active.proxyId);
       if (next) showNotice(`Switched to ${next.name}`);
     }
@@ -449,7 +454,7 @@ export function Popup(): React.ReactElement {
                       state.ruleSubscriptions.filter((s) => s.enabled && s.ruleCount > 0).length > 0
                         ? ` · ${state.ruleSubscriptions.filter((s) => s.enabled && s.ruleCount > 0).length} lists`
                         : ''
-                    } · Incognito-safe`
+                    }`
                   : 'Traffic goes directly without proxy'}
             </div>
           </div>
@@ -525,7 +530,9 @@ export function Popup(): React.ReactElement {
 
         {incognitoAllowed === false && controlStatus !== 'native_bridge_required' && (
           <div className="status-sub" style={{ marginTop: 6, color: '#fbbf24' }}>
-            Incognito access disabled — enable &ldquo;Allow in Incognito&rdquo; in chrome://extensions
+            {isFirefoxProxyApi()
+              ? 'Enable “Run in Private Windows” in about:addons for this window.'
+              : 'Enable “Allow in Incognito” in chrome://extensions for this window.'}
           </div>
         )}
 
@@ -541,10 +548,16 @@ export function Popup(): React.ReactElement {
               gap: 6,
             }}
           >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }} title={proxyError.details || proxyError.error}>
-              Proxy error: {proxyError.error}
-              {proxyError.details ? ` (${proxyError.details})` : ''}
-            </span>
+            <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+              <strong>Last proxy error · {new Date(proxyError.timestamp).toLocaleTimeString()}</strong>
+              {proxyError.error.includes('ERR_TUNNEL_CONNECTION_FAILED') && (
+                <div>Couldn’t open a proxy tunnel. Check the proxy settings or try another proxy.</div>
+              )}
+              <div>
+                {proxyError.error}
+                {proxyError.details ? ` (${proxyError.details})` : ''}
+              </div>
+            </div>
             <button
               className="btn btn-sm"
               style={{ padding: '1px 5px', fontSize: 10 }}
@@ -616,52 +629,43 @@ export function Popup(): React.ReactElement {
           className="quick-bar"
           style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden' }}>
+          <div className="bypass-heading">
+            <strong>Bypass proxy</strong>
+            {currentTabRoute && !isTabBypassed && (
               <span
-                style={{
-                  color: 'var(--text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                title={currentHost}
+                className={`pill ${currentTabRoute.pacDirective === 'DIRECT' ? 'pill-blue' : 'pill-green'}`}
+                title={
+                  currentTabRoute.matchedBy === 'subscription' && currentTabRoute.subscription
+                    ? `Matched list: ${currentTabRoute.subscription.name} → ${currentTabRoute.targetLabel}`
+                    : currentTabRoute.matchedBy === 'rule' && currentTabRoute.rule
+                      ? `Matched rule: ${currentTabRoute.rule.pattern} → ${currentTabRoute.targetLabel}`
+                      : currentTabRoute.targetLabel
+                }
+                style={{ flexShrink: 0 }}
               >
-                <strong style={{ color: 'var(--text)' }}>{currentHost}</strong>
+                {currentTabRoute.pacDirective === 'DIRECT'
+                  ? 'DIRECT'
+                  : currentTabRoute.matchedBy === 'subscription'
+                    ? 'LIST'
+                    : 'PROXY'}
               </span>
-              {isTabBypassed && (
-                <span
-                  className="pill pill-blue"
-                  title={
-                    isFirefoxProxyApi()
-                      ? 'This tab is bypassed (DIRECT until closed)'
-                      : 'This tab is temporarily bypassing its host until closed'
-                  }
-                  style={{ flexShrink: 0 }}
-                >
-                  TAB DIRECT
-                </span>
-              )}
-              {currentTabRoute && !isTabBypassed && (
-                <span
-                  className={`pill ${currentTabRoute.pacDirective === 'DIRECT' ? 'pill-blue' : 'pill-green'}`}
-                  title={
-                    currentTabRoute.matchedBy === 'subscription' && currentTabRoute.subscription
-                      ? `Matched list: ${currentTabRoute.subscription.name} → ${currentTabRoute.targetLabel}`
-                      : currentTabRoute.matchedBy === 'rule' && currentTabRoute.rule
-                        ? `Matched rule: ${currentTabRoute.rule.pattern} → ${currentTabRoute.targetLabel}`
-                        : currentTabRoute.targetLabel
-                  }
-                  style={{ flexShrink: 0 }}
-                >
-                  {currentTabRoute.pacDirective === 'DIRECT'
-                    ? 'DIRECT'
-                    : currentTabRoute.matchedBy === 'subscription'
-                      ? 'LIST'
-                      : 'PROXY'}
-                </span>
-              )}
-            </div>
+            )}
+            {currentTabId !== null && (
+              <button
+                className={`btn btn-sm ${isTabBypassed ? 'btn-primary' : ''}`}
+                aria-pressed={isTabBypassed}
+                onClick={toggleBypassCurrentTab}
+                title={
+                  isTabBypassed
+                    ? 'Stop bypassing this tab'
+                    : isFirefoxProxyApi()
+                      ? 'Bypass only this tab until closed'
+                      : 'Bypass this host in all tabs until this tab closes'
+                }
+              >
+                {isTabBypassed && <Check size={12} />} This tab
+              </button>
+            )}
             {quickRuleTargetProxy && (
               <button
                 className="btn btn-sm"
@@ -673,47 +677,20 @@ export function Popup(): React.ReactElement {
               </button>
             )}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-            {currentTabId !== null && (
-              <button
-                className={`btn btn-sm ${isTabBypassed ? 'btn-primary' : ''}`}
-                onClick={toggleBypassCurrentTab}
-                title={
-                  isTabBypassed
-                    ? 'Click to stop bypassing this tab'
-                    : isFirefoxProxyApi()
-                      ? 'Bypass proxy for this tab only until closed'
-                      : 'Temporarily bypass this tab’s host until closed (Chromium scopes proxy bypass by host)'
-                }
-              >
-                {isTabBypassed ? '✓ Tab' : 'Bypass Tab'}
-              </button>
-            )}
-            <button
-              className={`btn btn-sm ${isExactHostBypassed ? 'btn-primary' : ''}`}
-              style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-              onClick={() => toggleBypassEntry(currentHost, isExactHostBypassed)}
-              title={
-                isExactHostBypassed
-                  ? `Remove exact host ${currentHost} from bypass list`
-                  : `Bypass exact host ${currentHost}`
-              }
-            >
-              {isExactHostBypassed ? `✓ ${currentHost}` : `Bypass ${currentHost}`}
-            </button>
+          <div className="bypass-choices">
+            <BypassButton
+              label="Exact host"
+              pattern={currentHost}
+              pressed={isExactHostBypassed}
+              onToggle={toggleBypassEntry}
+            />
             {wildcardHost && (
-              <button
-                className={`btn btn-sm ${isWildcardHostBypassed ? 'btn-primary' : ''}`}
-                style={{ maxWidth: 155, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                onClick={() => toggleBypassEntry(wildcardHost, isWildcardHostBypassed)}
-                title={
-                  isWildcardHostBypassed
-                    ? `Remove wildcard ${wildcardHost} from bypass list`
-                    : `Bypass all subdomains matching ${wildcardHost}`
-                }
-              >
-                {isWildcardHostBypassed ? `✓ ${wildcardHost}` : `Bypass ${wildcardHost}`}
-              </button>
+              <BypassButton
+                label="Domain + subdomains"
+                pattern={wildcardHost}
+                pressed={isWildcardHostBypassed}
+                onToggle={toggleBypassEntry}
+              />
             )}
           </div>
         </div>
@@ -913,12 +890,10 @@ export function Popup(): React.ReactElement {
             </>
           )}
         </span>
-        <span>
-          Incognito:{' '}
-          <strong>
-            {incognitoAllowed === false
-              ? 'Disabled'
-              : state.settings.incognitoOverride === 'direct'
+        {incognitoAllowed === true ? (
+          <span>
+            Incognito · <strong>
+              {state.settings.incognitoOverride === 'direct'
                 ? 'Direct'
                 : state.settings.incognitoOverride !== 'inherit'
                   ? (state.proxies.find((p) => p.id === state.settings.incognitoOverride)?.name ??
@@ -926,9 +901,31 @@ export function Popup(): React.ReactElement {
                   : state.settings.proxyScope === 'regular_only'
                     ? 'Skipped'
                     : 'Synced'}
-          </strong>
-        </span>
+            </strong>
+          </span>
+        ) : (
+          <span>v{chrome.runtime.getManifest().version}</span>
+        )}
       </div>
     </div>
+  );
+}
+
+function BypassButton({ label, pattern, pressed, onToggle }: {
+  label: string;
+  pattern: string;
+  pressed: boolean;
+  onToggle: (pattern: string, pressed: boolean) => void;
+}): React.ReactElement {
+  return (
+    <button
+      className={`btn bypass-choice ${pressed ? 'btn-primary' : ''}`}
+      aria-pressed={pressed}
+      title={pressed ? `Remove ${pattern} from bypass list` : `Bypass ${pattern}`}
+      onClick={() => onToggle(pattern, pressed)}
+    >
+      <span>{pressed && <Check size={12} />} {label}</span>
+      <strong>{pattern}</strong>
+    </button>
   );
 }

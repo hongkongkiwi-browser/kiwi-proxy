@@ -1,6 +1,6 @@
 {
   "name": "kiwi-proxy",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Open-source, Incognito-proof MV3 proxy manager for Chromium with Proxy-Cheap auto-sync, pluggable providers, Auto-Switch rules, PAC scripts, and WebRTC protection.",
   "license": "MIT",
   "type": "module",
@@ -18,7 +18,8 @@
   "dependencies": {
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tldts": "^7.6.10"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.323",
@@ -26,6 +27,7 @@
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.3"

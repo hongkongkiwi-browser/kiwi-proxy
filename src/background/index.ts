@@ -6,7 +6,7 @@ import {
 import { fetchRuleSubscription } from '../providers/ruleSubscription';
 import { getFirefoxBrowser, isDefaultCookieStore, isFirefoxProxyApi } from '../shared/browser';
 import { generateId } from '../shared/defaults';
-import { extractHostname } from '../shared/parsers';
+import { extractHostname, getWildcardDomain } from '../shared/parsers';
 import { buildBackupPayload, loadState, parseBackupJson, saveState } from '../shared/storage';
 import type {
   AppState,
@@ -25,6 +25,7 @@ const SYNC_ALARM_NAME = 'kiwi-proxy-auto-sync';
 const BYPASSED_TABS_SESSION_KEY = 'kiwi_proxy_bypassed_tabs';
 const MENU_PROXY_DOMAIN = 'kiwi-proxy-domain';
 const MENU_BYPASS_DOMAIN = 'kiwi-bypass-domain';
+const MENU_BYPASS_SITE = 'kiwi-bypass-site';
 const MENU_TOGGLE_PROXY = 'kiwi-toggle-proxy';
 
 let cachedState: AppState | null = null;
@@ -393,6 +394,16 @@ if (ffBrowser?.proxy?.onError?.addListener) {
 }
 
 // 2. Startup & Install hooks + SmartProxy-style Context Menus
+async function addBypassEntry(state: AppState, pattern: string): Promise<AppState> {
+  const entry = pattern.trim();
+  const { bypassList } = state.settings;
+  if (!entry || bypassList.some((h) => h.toLowerCase() === entry.toLowerCase())) return state;
+  return commitState({
+    ...state,
+    settings: { ...state.settings, bypassList: [...bypassList, entry] },
+  }, true);
+}
+
 function setupContextMenus(): void {
   if (!chrome.contextMenus) return;
   const ignoreLastError = () => {
@@ -412,7 +423,15 @@ function setupContextMenus(): void {
       chrome.contextMenus.create(
         {
           id: MENU_BYPASS_DOMAIN,
-          title: 'KiwiProxy: Bypass this domain (Direct)',
+          title: 'KiwiProxy: Bypass this host only',
+          contexts: ['page', 'frame', 'link'],
+        },
+        ignoreLastError
+      );
+      chrome.contextMenus.create(
+        {
+          id: MENU_BYPASS_SITE,
+          title: 'KiwiProxy: Bypass domain and all subdomains',
           contexts: ['page', 'frame', 'link'],
         },
         ignoreLastError
@@ -443,23 +462,13 @@ if (chrome.contextMenus?.onClicked) {
         return;
       }
 
-      const rawUrl = info.linkUrl || info.pageUrl || tab?.url || '';
+      const rawUrl = info.linkUrl || info.frameUrl || info.pageUrl || tab?.url || '';
       const host = extractHostname(rawUrl);
       if (!host) return;
 
-      if (info.menuItemId === MENU_BYPASS_DOMAIN) {
-        if (!state.settings.bypassList.some((h) => h.toLowerCase() === host.toLowerCase())) {
-          await commitState(
-            {
-              ...state,
-              settings: {
-                ...state.settings,
-                bypassList: [...state.settings.bypassList, host],
-              },
-            },
-            true
-          );
-        }
+      if (info.menuItemId === MENU_BYPASS_DOMAIN || info.menuItemId === MENU_BYPASS_SITE) {
+        const entry = info.menuItemId === MENU_BYPASS_SITE ? getWildcardDomain(host) : host;
+        if (entry) await addBypassEntry(state, entry);
         return;
       }
 
@@ -1007,24 +1016,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
           }
 
           case 'ADD_BYPASS_HOST': {
-            const clean = msg.host.trim();
-            if (
-              !clean ||
-              state.settings.bypassList.some((h) => h.toLowerCase() === clean.toLowerCase())
-            ) {
-              sendResponse({ ok: true, state });
-              return;
-            }
-            const next = await commitState(
-              {
-                ...state,
-                settings: {
-                  ...state.settings,
-                  bypassList: [...state.settings.bypassList, clean],
-                },
-              },
-              true
-            );
+            const next = await addBypassEntry(state, msg.host);
             sendResponse({ ok: true, state: next });
             return;
           }
