@@ -226,6 +226,43 @@ button {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.bypass-heading,
+.bypass-choices {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bypass-heading > strong {
+  margin-right: auto;
+  font-size: 12px;
+}
+
+.bypass-choice {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+}
+
+.bypass-choice span {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.bypass-choice:not(.btn-primary) span {
+  color: var(--text-muted);
+}
+
+.bypass-choice strong {
+  max-width: 100%;
 }
 
 .search-box {

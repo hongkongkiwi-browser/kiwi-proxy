@@ -2348,7 +2348,8 @@ export function Options(): React.ReactElement {
               <div>
                 <h1 className="page-title">Bypass List</h1>
                 <p className="page-sub">
-                  Domains, wildcards, and CIDR ranges that always connect directly (one per line).
+                  Enter one rule per line. <code>iforgot.apple.com</code> bypasses only that host.
+                  {' '}<code>*.apple.com</code> includes apple.com and all subdomains. CIDR ranges are also supported.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

@@ -1,3 +1,4 @@
+import { getDomain } from 'tldts';
 import { generateId } from './defaults';
 import type { ProxyProfile, ProxyProtocol, ProxySource } from './types';
 
@@ -394,62 +395,9 @@ export function extractHostname(url?: string): string | null {
   }
 }
 
-const MULTI_PART_TLDS = new Set([
-  'co.uk',
-  'org.uk',
-  'ac.uk',
-  'gov.uk',
-  'com.au',
-  'net.au',
-  'org.au',
-  'edu.au',
-  'com.hk',
-  'org.hk',
-  'edu.hk',
-  'gov.hk',
-  'co.jp',
-  'ne.jp',
-  'or.jp',
-  'com.cn',
-  'net.cn',
-  'org.cn',
-  'com.tw',
-  'org.tw',
-  'com.sg',
-  'com.my',
-  'co.nz',
-  'co.kr',
-  'co.in',
-  'com.br',
-  'com.mx',
-  'co.za',
-  'co.il',
-  'com.tr',
-  'com.ua',
-  'com.ar',
-]);
-
-/**
- * Derive a wildcard bypass pattern for a hostname's registrable root domain.
- * Examples:
- * - "www.amazon.com" -> "*.amazon.com"
- * - "a.b.amazon.co.uk" -> "*.amazon.co.uk"
- * - "amazon.com" -> "*.amazon.com"
- * - "127.0.0.1" / "[::1]" / "localhost" -> null
- */
+// Treat private suffixes (e.g. github.io) as boundaries between independent sites.
 export function getWildcardDomain(host?: string | null): string | null {
   if (!host) return null;
-  const clean = host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/^\.+|\.+$/g, '');
-  if (!clean || clean.includes(':') || !clean.includes('.')) return null;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean)) return null;
-
-  const parts = clean.split('.').filter(Boolean);
-  if (parts.length < 2) return null;
-
-  const lastTwo = parts.slice(-2).join('.');
-  if (MULTI_PART_TLDS.has(lastTwo)) {
-    if (parts.length < 3) return null;
-    return `*.${parts.slice(-3).join('.')}`;
-  }
-  return `*.${lastTwo}`;
+  const domain = getDomain(host, { allowPrivateDomains: true });
+  return domain ? `*.${domain}` : null;
 }

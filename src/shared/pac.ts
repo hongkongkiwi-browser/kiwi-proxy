@@ -69,6 +69,7 @@ function compileBypassCondition(pattern: string): string | null {
   if (p.includes('*')) {
     return `shExpMatch(host, ${escapeJsString(p)})`;
   }
+  if (!p.startsWith('.')) return `bareHost === ${escapeJsString(p)}`;
   const cleanDomain = p.replace(/^\.+/, '');
   if (!cleanDomain) return null;
   return `bareHost === ${escapeJsString(cleanDomain)} || dnsDomainIs(host, ${escapeJsString('.' + cleanDomain)})`;
@@ -371,6 +372,7 @@ export function matchesBypassEntry(host: string, entry: string): boolean {
   if (lower.includes('*')) {
     return wildcardToRegExp(lower).test(bareHost);
   }
+  if (!lower.startsWith('.')) return bareHost === lower;
   const cleanDomain = lower.replace(/^\.+/, '');
   if (!cleanDomain) return false;
   return bareHost === cleanDomain || bareHost.endsWith(`.${cleanDomain}`);

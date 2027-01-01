@@ -22,7 +22,7 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 - **Per-Proxy Health Check**: Test individual proxy latency and egress IP directly from the Options proxy table without losing your active configuration.
 - **Custom Proxies & Importers**: HTTP, HTTPS, SOCKS5, SOCKS4, QUIC + **Import from cURL** + **Bulk Import** (`host:port:user:pass`, URLs, JSON).
 - **PAC Scripts**: Inline JavaScript or remote PAC URLs.
-- **Bypass List & 1-Click Site Bypass**: Smart local/LAN/Apple/Tailscale defaults + 1-click bypass for the current tab in the popup.
+- **Quick bypass** — In the popup, choose **Exact host** for just `iforgot.apple.com` or **Domain + subdomains** for `*.apple.com`, including `apple.com` itself. Click again to remove a rule. Both choices are also in the right-click menu. **This tab** lasts until the tab closes. Chromium temporarily bypasses the host across tabs, while Firefox limits it to that tab.
 - **WebRTC IP Leak Protection**: Optional `disable_non_proxied_udp` while a proxy is active.
 - **Live IP Check & Backup/Restore**: Check egress IP/country/latency from the popup; export/import KiwiProxy or Proxy-Cheap backup JSON files.
 - **Zero Telemetry**: No Google Analytics, no Sentry, no external tracking.
@@ -32,12 +32,12 @@ Built to fix the Incognito `ERR_TIMED_OUT` / `onAuthRequired` stall found in clo
 ### Ungoogled Chromium (via Extainium)
 1. Open **Extainium** in Ungoogled Chromium.
 2. Click **Add** → enter `hongkongkiwi-browser/kiwi-proxy`.
-3. Install the latest `kiwi-proxy.crx` release and enable **Allow in Incognito** under `chrome://extensions`.
+3. Install the latest `kiwi-proxy.crx` release. To use it in private windows, enable **Allow in Incognito** under `chrome://extensions`.
 
 ### Chrome / Brave / Edge / Opera / Vivaldi / Arc
 1. Download `kiwi-proxy.zip` from [GitHub Releases](https://github.com/hongkongkiwi-browser/kiwi-proxy/releases) and unzip it.
 2. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`, `vivaldi://extensions`), enable **Developer mode**, and click **Load unpacked**.
-3. Enable **Allow in Incognito** in the extension's details page.
+3. To use the extension in private windows, enable **Allow in Incognito** in its details page.
 
 ### Firefox / LibreWolf / Zen / Floorp / Waterfox
 1. Download `kiwi-proxy-firefox.xpi` from [GitHub Releases](https://github.com/hongkongkiwi-browser/kiwi-proxy/releases).

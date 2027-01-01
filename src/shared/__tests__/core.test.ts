@@ -1468,6 +1468,11 @@ describe('Pluggable provider registry & standalone defaults', () => {
 
 describe('Wildcard site bypass & per-tab bypass', () => {
   it('derives wildcard registrable domains cleanly and skips IPs/localhost', () => {
+    expect(getWildcardDomain('iforgot.apple.com')).toBe('*.apple.com');
+    expect(getWildcardDomain('login.shop.example.co.id')).toBe('*.example.co.id');
+    expect(getWildcardDomain('docs.project.github.io')).toBe('*.project.github.io');
+    expect(getWildcardDomain('github.io')).toBeNull();
+    expect(getWildcardDomain('co.uk')).toBeNull();
     expect(getWildcardDomain('www.amazon.com')).toBe('*.amazon.com');
     expect(getWildcardDomain('amazon.com')).toBe('*.amazon.com');
     expect(getWildcardDomain('smile.shop.amazon.com')).toBe('*.amazon.com');
@@ -1487,6 +1492,36 @@ describe('Wildcard site bypass & per-tab bypass', () => {
     expect(matchesBypassEntry('smile.amazon.com', '*.amazon.com')).toBe(true);
     expect(matchesBypassEntry('amazon.com', '*.amazon.com')).toBe(true);
     expect(matchesBypassEntry('notamazon.com', '*.amazon.com')).toBe(false);
+  });
+
+  it('keeps exact host bypasses narrow in Auto-Switch, generated PAC and Firefox', () => {
+    const proxy: ProxyProfile = {
+      id: 'p', name: 'Test', protocol: 'http', host: 'proxy.test', port: 8080,
+      source: 'manual', createdAt: '', updatedAt: '',
+    };
+    for (const [entry, directHosts] of [
+      ['iforgot.apple.com', ['iforgot.apple.com']],
+      ['*.apple.com', ['apple.com', 'iforgot.apple.com', 'id.apple.com', 'a.iforgot.apple.com']],
+    ] as const) {
+      const pac = compileAutoSwitchPac([], [proxy], [entry], proxy.id);
+      const findProxy = new Function('isPlainHostName', 'dnsDomainIs', `${pac}\nreturn FindProxyForURL;`)(
+        () => false,
+        (host: string, suffix: string) => host.endsWith(suffix)
+      );
+      for (const host of ['apple.com', 'iforgot.apple.com', 'id.apple.com', 'a.iforgot.apple.com', 'notapple.com']) {
+        const url = `https://${host}/`;
+        const direct = directHosts.some((h) => h === host);
+        const directive = direct ? 'DIRECT' : 'PROXY proxy.test:8080';
+        expect(findProxy(url, host)).toBe(directive);
+        expect(evaluateAutoSwitchUrl(url, [], [proxy], [entry], proxy.id)?.pacDirective).toBe(directive);
+        expect(resolveFirefoxProxyRequest({ url }, {
+          ...DEFAULT_STATE,
+          active: { mode: 'proxy', proxyId: proxy.id },
+          proxies: [proxy],
+          settings: { ...DEFAULT_STATE.settings, bypassList: [entry] },
+        })).toMatchObject({ type: direct ? 'direct' : 'http' });
+      }
+    }
   });
 
   it('merges permanent and temporary tab bypass lists without duplicates', () => {
